@@ -1,16 +1,33 @@
-# Test the C9 on Wi-Fi
+# Picture settings and Wi-Fi troubleshooting
+
+Start with **Balanced**. Open **Settings → Picture → C9 preset** in GFN C9 Test. Changes take effect when you start a new game session. Press **Red** on the LG remote during a game to show or hide stats. The **Stream** line shows the resolution you actually received.
+
+## Pick a preset
+
+The membership, game, server and TV can limit the stream. Each bitrate is a ceiling. All presets start with HDR off.
+
+| Preset | Requested stream | Limit | Use |
+| --- | --- | ---: | --- |
+| Light | 1080p60 H.265 | 20 Mbps | Check whether less traffic helps |
+| Balanced | 1080p60 H.265 | 30 Mbps | First run |
+| Motion | 1080p120 H.265 | 40 Mbps | Compare responsiveness if eligible |
+| Detail | 1440p60 H.265 | 40 Mbps | Sharper picture |
+| Ultra | 4K60 H.265 | 50 Mbps | Highest resolution, potentially higher latency |
+| Direct | 1080p60 H.264 | 30 Mbps | Request the NDL decoder, with Starfish fallback if it cannot open |
+
+## If the picture or sound stutters
 
 A Mac and TV can behave differently on the same router. The wireless hardware, band and antenna placement differ. Low ping and zero packet loss at one instant can coexist with long pauses between packets. A stream labeled 1080p60 can look very soft when the service reduces the bitrate or the actual frame rate falls.
 
 [Upstream notes](https://github.com/Maurxp/GFNwebOS/blob/v1.4.3/docs/TECHNICAL-NOTES.md#wi-fi) describe 235 ms receive gaps on a C9. Pausing Wi-Fi Direct discovery helped on a different 2019 LG model. The same fix is worth testing here. It pauses Screen Share discovery while leaving ordinary Wi-Fi connected, where the firmware permits this.
 
-## First run
+### First test
 
 1. Try a strong **5 GHz Wi-Fi** connection for the TV, as [NVIDIA recommends](https://www.nvidia.com/en-us/geforce-now/system-reqs/). If the router combines both bands under one name, check its client list to see which band the TV uses. Pick the 5 GHz network on the TV if the router offers separate names. Avoid changing router-wide settings during the first run.
 2. Start the same game with **Balanced**, SDR and TV Game mode enabled. Use a scene with camera movement and continuous sound. Play for a minute, then press the red button on the remote. Watch for 30 seconds. Close the overlay for a second subjective test.
 3. During a skip note **Wi-Fi Direct**, **Peak packet gap**, **Video gap / queue**, **Audio gap / queue**, **Audio underruns**, **Frames arriving**, **Frames the TV shows** and **Display lag**. A phone photo is enough. Omit account details and codes. Avoid grabbing the screen over the network during the test.
 
-## Reading the result
+### Reading the result
 
 | Observation | Next experiment |
 | --- | --- |

@@ -1,32 +1,55 @@
-# Build GFN C9 Test on an Apple silicon Mac
+# Build GFN C9 Test
+
+[Quick start](../README.md#install-and-play) · [Test the build](#test-the-build) · [Licenses](#credits-and-licensing)
+
+## Set up the Mac
+
+Use an Apple silicon Mac running macOS 15 or later. Open Terminal and run `uname -m`. It should say `arm64`. If it says `x86_64` on an Apple silicon Mac, reopen Terminal without Rosetta.
+
+1. Install Apple’s Command Line Tools with `xcode-select --install` if needed. Let the installation finish.
+2. Install [Node.js](https://nodejs.org/) 22 or later with npm, [CMake](https://cmake.org/download/) and [Python](https://www.python.org/downloads/macos/) 3.9 or later. If you already use Homebrew, `brew install node cmake python` provides all three.
+3. Install [rustup](https://rustup.rs/) and reopen Terminal. The build uses a specific Rust compiler with its library sources.
+
+Check that `node -v`, `npm -v`, `cmake --version`, `python3 --version` and `rustup --version` all print versions. If Terminal cannot find CMake, enable its command-line tools from the CMake app.
+
+**First time here?** [Return to step 1](../README.md#1-build-the-installer-on-your-mac) and paste the command block. That block downloads the repository and does the build below for you. LG’s CLI and TV SDK are downloaded automatically.
+
+## Build
+
+If you already have the source, open Terminal in its top-level folder. To update an unmodified Git checkout, run `git pull --ff-only` first. Then run these commands in order.
+
+```sh
+rustup toolchain install nightly-2026-10-08 --profile minimal --component rust-src
+./scripts/build-tv.sh
+./scripts/build-mac.sh
+open "build/GFN C9 Installer.app"
+```
+
+Keep Node.js installed for future TV connections. The Mac app is signed locally. [Continue with the TV](../README.md#2-connect-and-install).
+
+## Packages
 
 The default package is `build/local.gfn.c9test_1.4.6_arm.ipk` (Eclipse).
-The [other five icons](../README.md#pick-a-home-icon) have separate packages in
+The [other five icons](setup.md#pick-a-home-icon) have separate packages in
 subdirectories of `build/`. Keep all six in place to build the Mac installer.
 The packaging step adds the artwork and updates the metadata around the same
 1.4.4 player. All six packages share the C9 app ID, so the upstream client can
 stay installed alongside it. You can build without a TV or account credentials.
 
-## Set up the Mac
+## Test the build
 
-Use a native arm64 shell. Install Apple's Command Line Tools with
-`xcode-select --install` if needed. Install [rustup](https://rustup.rs/),
-CMake and Python 3.9 or later. If you already use Homebrew, `brew install cmake python`
-provides the last two. Then install the pinned Rust compiler and library sources.
+Run `python3 Tests/check-icons.py` to verify the launcher images, metadata,
+file permissions, license files and matching executables across all six packages.
+If you have the original 1.4.4 IPK from the same build, you can pass its path as
+an argument to compare the player binaries against it.
 
-```sh
-rustup toolchain install nightly-2026-10-08 --profile minimal --component rust-src
-```
+Run `./Tests/test.sh` after building the installer. The tests use loopback ports 9991 and 9922 and simulate the TV, credentials, Keychain and launch services. They do not measure gaming performance.
 
-## Build
+## What the scripts do
 
-Run the following command at the root of this repository.
+The Mac script bundles LG’s CLI and all six packages into the installer. You do not need a global CLI installation.
 
-```sh
-./scripts/build-tv.sh
-```
-
-On first use the script downloads the [webOS native toolchain for Darwin arm64](https://github.com/webosbrew/native-toolchain/releases/tag/webos-d7ed7ee.6)
+On first use the TV script downloads the [webOS native toolchain for Darwin arm64](https://github.com/webosbrew/native-toolchain/releases/tag/webos-d7ed7ee.6)
 with GCC 12.2.0. It checks the archive's SHA-256 before unpacking it and relocates
 the SDK into `build/tv/webos-d7ed7ee.6/`. Cargo also needs network access to fill
 its dependency cache. A full cross-compile can take several minutes.
@@ -39,17 +62,12 @@ It remaps local source paths, runs the upstream packaging check for incompatible
 ARM instructions, and prints all six package checksums. Only the SDK is cached
 under `build/tv/`. The checkout and intermediate binaries are temporary.
 
-Run `python3 Tests/check-icons.py` to verify the launcher images, metadata,
-file permissions, license files and matching executables across all six packages.
-If you have the original 1.4.4 IPK from the same build, you can pass its path as
-an argument to compare the player binaries against it.
-
 The source revision, Rust toolchain, SDK archive and dependency lockfiles are
 pinned. Different host tools can still produce different package checksums.
 The package includes the upstream licenses and notices. If you redistribute an
 IPK, make its corresponding source and build instructions available too.
 
-## Reuse a local toolchain or build offline
+## Reuse a local toolchain or build the TV packages offline
 
 For an existing, relocated copy of the same SDK, set `WEBOS_SDK` to the absolute
 path of the directory containing `bin/arm-webos-linux-gnueabi-gcc`. If you move
@@ -63,3 +81,19 @@ uses the tagged commit, ignoring edits in that checkout.
 ```sh
 GFN_UPSTREAM=/path/to/GFNwebOS CARGO_NET_OFFLINE=true ./scripts/build-tv.sh
 ```
+
+## Player changes
+
+The C9 changes were made on December 28–29, 2026. This repository applies [a source patch](../tv/c9.patch) to [Maurxp/GFNwebOS v1.4.3](https://github.com/Maurxp/GFNwebOS/tree/v1.4.3), which builds on [duffpl/gfn-webos](https://github.com/duffpl/gfn-webos) and OpenNOW. The versions 1.4.4 through 1.4.6 identify this project’s builds.
+
+- The upstream player already uses hardware decoding, even video timestamps, prompt controller input, and attempts to pause Wi-Fi Direct discovery and switch to Game mode. It tries to restore those settings on normal exit. Firmware support varies. If interrupted, check the TV's picture mode and Screen Share settings.
+- This build reports discovery status, receive gaps, queue delays and audio underruns. It measures Starfish presentation at callback time, so callback processing delays no longer inflate that estimate.
+- It reuses packet buffers, removes a full-frame diagnostic scan, throttles a progress check and avoids a redundant controller wakeup. During decoder stalls it requests a fresh keyframe and skips stale frames once it has a safe restart point.
+- The 48 kHz stereo audio path keeps a rolling tail. A late burst can resume with less added silence. If queued audio exceeds 80 ms, the player retains the newest 40 ms to catch up. No small buffer can recreate sound that never arrived.
+- The C9 presets avoid AV1. Automatic upstream updates, sandbox repair and an experimental Bluetooth recovery path are disabled. Rebuild to update.
+
+## Credits and licensing
+
+GeForce NOW is a trademark of NVIDIA. The six launcher illustrations were generated for this community project and are included under the [MIT license](../LICENSE). They are independent artwork. See [NVIDIA’s brand guidelines](https://www.nvidia.com/en-us/about-nvidia/legal-info/logo-brand-usage/).
+
+The original Mac helper, scripts, tests and documentation are [MIT licensed](../LICENSE), except for the [LG CLI material](../scripts/tools/NOTICE.md). The TV patch and resulting client follow the upstream [GPL-3.0-or-later license](../tv/COPYING). Modified files under the vendored OpenNOW directory also retain [OpenNOW's MIT notice](../tv/OpenNOW-LICENSE). Upstream third-party licenses are bundled in the TV package.
