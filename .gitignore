@@ -1,0 +1,13 @@
+/build/
+.DS_Store
+*.app/
+*.ipk
+*.tgz
+*.tar.gz
+*.log
+*.key
+*.pem
+.env*
+*.xcuserstate
+.ssh/
+node_modules/

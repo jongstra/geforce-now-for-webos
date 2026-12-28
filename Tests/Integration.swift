@@ -1,0 +1,157 @@
+#if !TEST
+#error("Integration tests require isolated TEST implementations.")
+#endif
+import Foundation
+
+private let fm = FileManager.default
+private let token = "ExampleToken08"
+private let fixture = "127.0.0.1"
+
+private func require(_ condition: Bool, _ why: String) throws {
+    guard condition else { throw SetupFailure("Test failed — " + why) }
+}
+private func expectFailure(_ why: String, _ operation: () throws -> Void) throws {
+    do {
+        try operation()
+    } catch let error as SetupFailure {
+        try require(!error.message.contains(token) && !error.message.contains("Ab3Xy9"), "Error exposed fixture secrets")
+        return
+    }
+    throw SetupFailure("Unexpected success — " + why)
+}
+private func permissions(_ file: URL) throws -> Int {
+    try fm.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int ?? -1
+}
+
+private func validation() throws {
+    for ip in ["10.0.0.1", "172.16.0.2", "172.31.0.1", "192.168.1.211"] {
+        try require(localAddress(ip), "Private address rejected")
+    }
+    for ip in [fixture,"1.2.3.4","192.168.1.01","public.other","172.32.0.1","10.0.1.256","10.0.0.1\n","10.0.0.1 -i"] {
+        try require(!localAddress(ip), "Invalid or public address accepted")
+    }
+    try require(validCode("Ab3Xy9") && !validCode("123 45") && !validCode("A11"), "Code validation")
+    var store = PairingStore()
+    try require(try store.read() == nil, "First run should have no saved TV")
+    let first = try TVPairing(address:"192.168.1.34",passphrase:"Ab3Xy9")
+    try store.save(first)
+    try require(try store.read() == first, "Pairing did not round-trip")
+    let second = try TVPairing(address:"10.1.1.1",passphrase:"Test82")
+    try store.save(second)
+    try require(try store.read() == second, "Saved pairing did not update")
+    try expectFailure("Invalid address") { _ = try TVPairing(address:"1.2.3.4",passphrase:"Ab3Xy9") }
+    try expectFailure("Invalid Keychain data") { _ = try TVPairing.decode(Data("invalid".utf8)) }
+    try require(try store.read() == second, "Invalid input displaced a saved TV")
+    try store.forget()
+    try store.forget()
+    try require(try store.read() == nil, "Forget did not clear pairing")
+    let parsed = try TVSession.parseRenewalToken("[Info] Set target device : lgc9\r\n" + token + "\n")
+    try require(parsed == token, "Unexpected token parsing")
+    for raw in ["","Bad token",token+"\n"+token,"token&foo=1",String(repeating:"0",count:4097)] {
+        try expectFailure("Invalid token") { _ = try TVSession.parseRenewalToken(raw) }
+    }
+    let old = "id : io.github.gfnwebos\n"
+    try require(TVSession.originalListed(old + "version : 0.2.0"), "Missing original package")
+    for raw in [old+"version : 1.4.3",old+"version : 0.2.01",old+"id : other\nversion : 0.2.0",
+                "id : io.github.gfnwebos.other\nversion : 0.2.0"] {
+        try require(!TVSession.originalListed(raw), "Wrong package targeted for removal")
+    }
+}
+
+private func scheduler(_ root: URL, _ received: String) throws {
+    let job = Renewal(testRoot: root)
+    func inactive() throws {
+        try require(!job.configured && !job.installed && !job.loaded && job.status == nil,
+                    "Unwanted schedule or leftover worker")
+        try require(!fm.fileExists(atPath:job.support.appendingPathComponent("test-marker").path),
+                    "Mock token marker left behind")
+    }
+    try inactive()
+    try expectFailure("Inactive refresh") { try job.refresh() }
+    try expectFailure("Bad enrollment") { try job.enable(token:"Bad token") }
+    try inactive()
+    let reject = root.appendingPathComponent("reject")
+    try Data().write(to:reject)
+    try expectFailure("Failed bootstrap") { try job.enable(token:received) }
+    try inactive()
+    try fm.removeItem(at:reject)
+
+    try job.enable(token:received)
+    try require(job.configured && job.loaded && job.status?.ok == true, "Initial renewal and schedule")
+    try require(try permissions(job.support) == 0o700, "Unexpected directory permissions")
+    for file in [job.plist, job.state] {
+        try require(try permissions(file) == 0o600, "Unexpected status or schedule permissions")
+        let bytes = try Data(contentsOf:file)
+        try require(bytes.range(of:Data(received.utf8)) == nil, "Token written to job or status")
+    }
+    let data = try Data(contentsOf:job.plist)
+    let plist = try PropertyListSerialization.propertyList(from:data, format:nil) as? [String:Any]
+    try require(plist?["Label"] as? String == Renewal.label &&
+                plist?["ProgramArguments"] as? [String] == [job.binary.path,"--scheduled"] &&
+                plist?["RunAtLoad"] as? Bool == true &&
+                plist?["StartCalendarInterval"] as? [String:Int] == ["Hour":12,"Minute":15],
+                "Unexpected launch schedule or arguments")
+    try job.enable(token:received)
+    try job.refresh()
+    try require(job.status?.lastSuccess != nil && job.loaded, "Manual renewal")
+    try job.disable()
+    try job.disable()
+    try inactive()
+}
+
+private func exercise(_ resources: URL, _ root: URL) throws {
+    try validation()
+    let bad = try TVSession(resources)
+    defer { bad.clear() }
+    try bad.prepare()
+    try expectFailure("Incorrect passphrase") { _ = try bad.pair(address:fixture, code:"Ab3Xy8") }
+    bad.clear()
+    try require(!fm.fileExists(atPath:bad.base.path), "Failed session cleanup")
+
+    let session = try TVSession(resources)
+    defer { session.clear() }
+    try session.prepare()
+    try require(try permissions(session.base) == 0o700, "TV key directory permissions")
+    let details = try session.pair(address:fixture, code:"Ab3Xy9")
+    try require(details.contains("WEBOS4.5") && details.contains("05.50.00") && details.contains("4.10.0"),
+                "Unexpected device information")
+    try require(session.originalInstalled(), "Old installation missing")
+    let received = try session.renewalToken()
+    try require(received == token, "Session token read")
+    try scheduler(root, received)
+
+    let file = session.base.appendingPathComponent(session.filename)
+    let original = try Data(contentsOf:file)
+    try Data("changed".utf8).write(to:file)
+    try expectFailure("Changed TV package") { try session.install() }
+    try original.write(to:file)
+    try session.install()
+    try require(session.launch(), "TV app launch")
+    try require(session.originalInstalled(), "Original removed without an explicit request")
+    try require(session.removeOriginal(), "Removal of 0.2.0")
+    try require(!session.originalInstalled() && !session.removeOriginal(), "Original should be absent")
+    try require(session.launch(), "New package removed with old one")
+    let log = try String(contentsOf:root.appendingPathComponent("fixture.log"),encoding:.utf8)
+    try require(log.contains("SHA-256 " + BuildInfo.tvDigest), "Upload integrity")
+    try require(log.components(separatedBy:"Simulated install").count == 2, "Unexpected install count")
+    session.clear()
+    try require(!fm.fileExists(atPath:session.base.path), "Pairing data left on disk")
+}
+
+@main private struct Integration {
+    static func main() {
+        do {
+            let args = CommandLine.arguments
+            let resources = URL(fileURLWithPath:args[1])
+            if args.last == "--verify" {
+                try require(try digest(resources.appendingPathComponent("webOS-tools.tar.gz")) == BuildInfo.toolsDigest,
+                            "Unverified test dependencies")
+                return
+            }
+            try exercise(resources, URL(fileURLWithPath:args[2], isDirectory:true))
+        } catch {
+            FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+            exit(1)
+        }
+    }
+}

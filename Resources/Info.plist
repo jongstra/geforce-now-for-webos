@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>GFN C9 Installer</string>
+	<key>CFBundleExecutable</key>
+	<string>C9Setup</string>
+	<key>CFBundleIconFile</key>
+	<string>C9</string>
+	<key>CFBundleIdentifier</key>
+	<string>local.gfnc9.installer</string>
+	<key>CFBundleName</key>
+	<string>GFN C9 Installer</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.1</string>
+	<key>CFBundleVersion</key>
+	<string>2</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Connect to the LG TV you specify to check its software and install GFN C9 Test when you choose Install.</string>
+</dict>
+</plist>

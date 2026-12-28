@@ -1,0 +1,1788 @@
+diff --git a/crates/gfn-app/src/bluetooth.rs b/crates/gfn-app/src/bluetooth.rs
+index 188a85d..afad6ed 100644
+--- a/crates/gfn-app/src/bluetooth.rs
++++ b/crates/gfn-app/src/bluetooth.rs
+@@ -267,7 +267,7 @@ impl Worker {
+             streaming: false,
+             last_reconnect: Instant::now(),
+             last_unblock: Instant::now(),
+-            can_unblock: true,
++            can_unblock: cfg!(test),
+             seen_connected: HashSet::new(),
+         }
+     }
+diff --git a/crates/gfn-app/src/main.rs b/crates/gfn-app/src/main.rs
+index 3547a45..8201991 100644
+--- a/crates/gfn-app/src/main.rs
++++ b/crates/gfn-app/src/main.rs
+@@ -149,7 +149,7 @@ fn app_id() -> String {
+             .ok()
+             .and_then(|exe| Some(exe.parent()?.file_name()?.to_str()?.to_owned()))
+             .filter(|_| TV)
+-            .unwrap_or_else(|| "io.github.gfnwebos".into())
++            .unwrap_or_else(|| "local.gfn.c9test".into())
+     })
+ }
+ 
+@@ -292,7 +292,7 @@ fn run(args: &[String]) -> Result<(), String> {
+     if TV {
+         println!("decodes AV1: {}", settings::tv_decodes_av1());
+         // Before SDL, which crashes on these TVs without the device.
+-        sandbox::repair_if_needed();
++        // No sandbox changes on C9.
+     }
+     let settings_path = settings::StreamSettings::path(&config.data_dir);
+     let stream_settings = stream_settings(args, &settings_path)?;
+@@ -319,10 +319,9 @@ fn run(args: &[String]) -> Result<(), String> {
+     let mut controllers: Vec<GameController> = Vec::new();
+     // The TV's SDL does not see Bluetooth controllers; there they are read from evdev instead,
+     // and SDL's controller events are ignored so a pad it does see is not counted twice.
+-    let pads = TV.then(|| {
+-        let waker = gfn_sdl::Waker::new(&sdl);
+-        gfn_input::evdev::Pads::spawn(move || waker.wake())
+-    });
++    // The TV loop waits on the pad channel itself. Sending a second event via
++    // SDL wakes no additional consumer and costs a cross-thread push per batch.
++    let pads = TV.then(|| gfn_input::evdev::Pads::spawn(|| {}));
+     let mut cursors = SystemCursors::new(&sdl);
+     let mut pointer = Pointer::Free;
+ 
+@@ -344,7 +343,7 @@ fn run(args: &[String]) -> Result<(), String> {
+     match preview {
+         None => {
+             account::start(config, art_rx, art_tx.clone(), updates_tx.clone(), Arc::clone(&quit));
+-            release::start(updates_tx.clone());
++            // Private test packages do not use upstream updates.
+         }
+         Some(_) => art::spawn_files(art_rx, updates_tx.clone()),
+     }
+diff --git a/crates/gfn-app/src/settings.rs b/crates/gfn-app/src/settings.rs
+index a27b934..a237688 100644
+--- a/crates/gfn-app/src/settings.rs
++++ b/crates/gfn-app/src/settings.rs
+@@ -31,7 +31,7 @@ pub const PLAYERS: [(&str, &str); 2] = [("starfish", "Starfish"), ("ndl", "NDL (
+ const DECODER_CONFIG: &str = "/etc/umediaserver/device_codec_capability_config.json";
+ 
+ /// False only when the TV lists its video codecs and AV1 is not among them.
+-pub fn tv_decodes_av1() -> bool {
++pub fn tv_decodes_av1() -> bool { if TV { return false; }
+     static AV1: OnceLock<bool> = OnceLock::new();
+     *AV1.get_or_init(|| !TV || std::fs::read_to_string(DECODER_CONFIG).map_or(true, |config| lists_av1(&config)))
+ }
+@@ -173,7 +173,7 @@ impl Default for StreamSettings {
+         // Mbps over 5 GHz Wi-Fi); at the core's 75 Mbps default a hiccup overflows it. The server
+         // streams below this when the network or the game asks for less, and fit_to_decoder lowers
+         // it where the decoder takes less.
+-        let max_bitrate_mbps = if TV { 50 } else { 75 };
++        let max_bitrate_mbps = if TV || cfg!(feature = "sim") { 30 } else { 75 };
+         // Only the OpenH264 fallback (non-macOS simulator) is limited to H.264.
+         let codec = if cfg!(all(feature = "sim", not(target_os = "macos"))) { "h264" } else { "h265" };
+         Self {
+@@ -250,7 +250,8 @@ impl StreamSettings {
+     /// the account's membership includes there.
+     pub fn frame_rates(&self) -> Vec<u32> {
+         let rates = frame_rates_in(decoder_config(), &self.codec, &self.resolution, gfn_sink::fast_1440p());
+-        let most = plan_fps(&self.plan, &self.resolution).unwrap_or(0);
++        let mut most = plan_fps(&self.plan, &self.resolution).unwrap_or(0);
++        if TV && matches!(self.resolution.as_str(), "2560x1440" | "3840x2160") { most = most.min(60); }
+         let included: Vec<u32> = rates.iter().copied().filter(|&fps| fps <= most).collect();
+         if included.is_empty() { rates[..1].to_vec() } else { included }
+     }
+diff --git a/crates/gfn-app/src/ui/c9.rs b/crates/gfn-app/src/ui/c9.rs
+new file mode 100644
+index 0000000..7ca4286
+--- /dev/null
++++ b/crates/gfn-app/src/ui/c9.rs
+@@ -0,0 +1,81 @@
++//! Single-action picture presets. The individual controls remain the source of truth.
++use crate::settings::StreamSettings;
++use crate::lang::tr;
++
++const CHOICES: [(&str, &str, u32, u32, bool); 6] = [
++    ("Light · 1080p60", "1920x1080", 60, 20, false),
++    ("Balanced · 1080p60", "1920x1080", 60, 30, false),
++    ("Detail · 1440p60", "2560x1440", 60, 40, false),
++    ("Ultra · 4K60", "3840x2160", 60, 50, false),
++    ("Motion · 1080p120", "1920x1080", 120, 40, false),
++    ("Direct · 1080p60", "1920x1080", 60, 30, true),
++];
++
++fn choices(s: &StreamSettings) -> Vec<(&'static str, StreamSettings)> {
++    CHOICES.into_iter().filter_map(|(title, size, fps, cap, direct)| {
++        let mut next = s.clone();
++        next.resolution = size.into();
++        next.fps = fps;
++        next.max_bitrate_mbps = cap;
++        next.codec = if direct { "h264" } else { "h265" }.into();
++        next.player = if direct { "ndl" } else { "starfish" }.into();
++        next.hdr = false;
++        next.fit_to_decoder();
++        if next.resolution != size || next.fps != fps || next.max_bitrate_mbps != cap { return None; }
++        Some((title, next))
++    }).collect()
++}
++
++pub(super) fn title(s: &StreamSettings) -> &'static str {
++    choices(s).into_iter().find(|(_, candidate)| candidate == s)
++        .map_or(tr!("Custom", "Personalizado"), |(name, _)| name)
++}
++
++pub(super) fn apply(s: &mut StreamSettings, forward: bool, wrap: bool) {
++    let list = choices(s);
++    if list.is_empty() { return; }
++    let last = list.len() - 1;
++    let index = match list.iter().position(|(_, candidate)| candidate == s) {
++        None => list.iter().position(|(_, v)| v.resolution == "1920x1080" && v.max_bitrate_mbps == 30).unwrap_or(0),
++        Some(i) if forward && i == last && wrap => 0,
++        Some(i) if !forward && i == 0 && wrap => last,
++        Some(i) if forward => (i + 1).min(last),
++        Some(i) => i.saturating_sub(1),
++    };
++    *s = list[index].1.clone();
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::settings::PlanSize;
++
++    #[test]
++    fn presets_preserve_choices_and_honor_plan() {
++        let mut s = StreamSettings { hdr: true, vibration:false, tv_game_mode:false, ..Default::default() };
++        s.plan = vec![PlanSize { width:2560, height:1440, fps:60 }];
++        assert_eq!(title(&s), "Custom");
++        apply(&mut s, true, true);
++        assert!(title(&s).contains("Balanced"));
++        apply(&mut s, true, true);
++        assert_eq!((s.resolution.as_str(), s.fps, s.max_bitrate_mbps), ("2560x1440", 60, 40));
++        apply(&mut s, true, true);
++        assert_eq!((s.codec.as_str(),s.player.as_str()), ("h264","ndl"));
++        assert!(!s.vibration && !s.tv_game_mode && !s.hdr);
++        apply(&mut s,true,true);
++        assert!(title(&s).contains("Light"));
++        s.plan = vec![PlanSize { width:1280, height:720, fps:60 }];
++        s.fit_to_decoder();
++        let before = s.clone();
++        apply(&mut s,true,true);
++        assert_eq!(s,before);
++    }
++
++    #[test]
++    fn motion_and_ultra_keep_different_frame_budgets() {
++        let list = choices(&StreamSettings::default());
++        assert!(list.iter().any(|(_,v)| v.resolution=="3840x2160" && v.fps==60 && v.codec=="h265"));
++        assert!(list.iter().any(|(_,v)| v.resolution=="1920x1080" && v.fps==120 && v.codec=="h265"));
++        assert!(list.iter().all(|(_,v)| !v.hdr && v.max_bitrate_mbps<=50));
++    }
++}
+diff --git a/crates/gfn-app/src/ui/mod.rs b/crates/gfn-app/src/ui/mod.rs
+index 6cf9bc6..268c608 100644
+--- a/crates/gfn-app/src/ui/mod.rs
++++ b/crates/gfn-app/src/ui/mod.rs
+@@ -25,6 +25,7 @@ use crate::session::{self, Profile, Stats, Takeover};
+ use crate::settings::{self, StreamSettings};
+ use crate::{TV, Update, Updates};
+ 
++mod c9;
+ mod detail;
+ mod diagnostics;
+ pub mod hints;
+@@ -1521,14 +1522,14 @@ impl App {
+     fn draw_stats(&mut self, window: &mut Window) {
+         let rows = stats_rows(self.profile.as_ref(), self.stats.as_ref());
+         // Below the start hint, which is centred along the top.
+-        let (x, y, w) = (40.0, 130.0, 720.0);
+-        let (line, size) = (40.0, 26.0);
++        let (x, y, w) = (40.0, 112.0, 736.0);
++        let (line, size) = (37.0, 25.0);
+         let p = &mut self.painter;
+         p.round_rect(window, Rect::new(x, y, w, 32.0 + rows.len() as f32 * line), 16.0, [20, 22, 26, 210]);
+         for (i, (label, value, warn)) in rows.iter().enumerate() {
+             let row_y = y + 16.0 + i as f32 * line;
+             p.text(window, label, x + 24.0, row_y, size, DIM, false, Align::Left);
+-            let value = p.fit(value, size, true, w - 220.0);
++            let value = p.fit(value, size, true, w - 340.0);
+             p.text(window, &value, x + w - 24.0, row_y, size, if *warn { WARN } else { TEXT }, true, Align::Right);
+         }
+     }
+@@ -1830,6 +1831,7 @@ impl App {
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ enum SettingRow {
++    Preset,
+     Language,
+     Resolution,
+     FrameRate,
+@@ -1857,6 +1859,7 @@ impl SettingRow {
+             Self::Diagnostics => tr!("Diagnostics", "Diagnóstico"),
+             // In both, for someone who landed in the one they cannot read.
+             Self::Language => tr!("Language  ·  Idioma", "Idioma  ·  Language"),
++            Self::Preset => tr!("C9 preset", "Perfil C9"),
+             Self::Resolution => tr!("Resolution", "Resolución"),
+             Self::FrameRate => tr!("Frame rate", "Cuadros por segundo"),
+             Self::Bitrate => tr!("Maximum bitrate", "Bitrate máximo"),
+@@ -1876,6 +1879,7 @@ impl SettingRow {
+         match self {
+             Self::Diagnostics => tr!("Makes a report of the app's last runs, your TV and your settings, to send to the developer if something goes wrong. Your phone downloads it with a QR code.", "Crea un informe de las últimas ejecuciones de la app, tu TV y tus ajustes, para enviarlo al desarrollador si algo falla. Tu celular lo descarga con un código QR."),
+             Self::Language => tr!("Language of the app and your games.", "Idioma de la app y de tus juegos."),
++            Self::Preset => tr!("Start with Balanced. Try Detail or Ultra for sharper video, Motion for faster play, or Direct for the alternate decoder. Presets start with HDR off.", "Empieza con Balanced. Detail y Ultra mejoran la nitidez, Motion prioriza la fluidez y Direct usa otro decodificador. Los perfiles desactivan HDR."),
+             Self::Resolution => tr!("The picture size the server streams. 1440p and 4K need a membership that includes them; otherwise the server picks the closest size it allows. 4K also needs H.265 or AV1.", "El tamaño de imagen que envía el servidor. 1440p y 4K requieren una membresía que los incluya; si no, el servidor usa el más cercano que permita. 4K necesita además H.265 o AV1."),
+             Self::FrameRate => tr!("Frames per second. 120 fps shows the picture sooner, even on a 60 Hz TV. Only what your TV can play at this resolution is offered; the membership and the game can lower it.", "La fluidez de la imagen. 120 fps muestra la imagen antes, incluso en una TV de 60 Hz. Solo se ofrece lo que tu TV puede reproducir en esta resolución; la membresía y el juego pueden bajarlo."),
+             Self::Bitrate => tr!("The most data the stream may use. Higher is sharper but needs a steadier network; on weak Wi-Fi, 20 Mbps or less avoids stutter.", "El máximo de datos que puede usar la transmisión. Más alto se ve más nítido, pero necesita una red más estable; con Wi-Fi débil, 20 Mbps o menos evita tirones."),
+@@ -1915,7 +1919,7 @@ impl SettingsTab {
+ 
+     fn rows(self) -> &'static [SettingRow] {
+         match self {
+-            Self::Picture => &[SettingRow::Resolution, SettingRow::FrameRate, SettingRow::Bitrate, SettingRow::Codec, SettingRow::Hdr, SettingRow::Player],
++            Self::Picture => &[SettingRow::Preset, SettingRow::Resolution, SettingRow::FrameRate, SettingRow::Bitrate, SettingRow::Codec, SettingRow::Hdr, SettingRow::Player],
+             Self::Play => &[SettingRow::Region, SettingRow::Launcher, SettingRow::TvGameMode, SettingRow::Vibration, SettingRow::VibrationTest],
+             Self::General => &[SettingRow::Language, SettingRow::Buttons, SettingRow::Diagnostics],
+             Self::Account => &[],
+@@ -1927,9 +1931,9 @@ const TABS_Y: f32 = 178.0;
+ const TAB_W: f32 = 300.0;
+ const TAB_H: f32 = 70.0;
+ /// Room for the help below even the longest section.
+-const SETTINGS_TOP: f32 = 306.0;
+-const SETTINGS_STEP: f32 = 86.0;
+-const SETTINGS_ROW_H: f32 = 74.0;
++const SETTINGS_TOP: f32 = 265.0;
++const SETTINGS_STEP: f32 = 77.0;
++const SETTINGS_ROW_H: f32 = 66.0;
+ const SETTINGS_W: f32 = CANVAS_W - 2.0 * MARGIN;
+ /// From the centre of a value to its arrows; region names need the room.
+ const SETTINGS_ARROW: f32 = 230.0;
+@@ -2094,6 +2098,7 @@ impl App {
+                 let (_, english, spanish) = hints::CHOICES.iter().find(|(value, ..)| *value == s.buttons).unwrap_or(&hints::CHOICES[0]);
+                 tr!(*english, *spanish).to_owned()
+             }
++            SettingRow::Preset => c9::title(s).to_owned(),
+             SettingRow::Resolution => settings::RESOLUTIONS
+                 .iter()
+                 .find(|(value, _)| *value == s.resolution)
+@@ -2136,6 +2141,7 @@ impl App {
+                 s.language = next(&Language::ALL, s.language, forward, wrap);
+                 lang::set(s.language);
+             }
++            SettingRow::Preset => c9::apply(s, forward, wrap),
+             SettingRow::Resolution => {
+                 let values = s.resolutions();
+                 s.resolution = next(&values, s.resolution.as_str(), forward, wrap).to_owned();
+@@ -2188,7 +2194,7 @@ impl App {
+         // only the row changed here is saved as shown.
+         let mut saved = self.stream_settings.clone();
+         let chosen = self.load_settings();
+-        if !matches!(row, SettingRow::Resolution | SettingRow::FrameRate) {
++        if !matches!(row, SettingRow::Preset | SettingRow::Resolution | SettingRow::FrameRate) {
+             saved.resolution = chosen.resolution;
+             saved.fps = chosen.fps;
+         }
+@@ -2349,7 +2355,7 @@ impl App {
+             below = rect.y + rect.h;
+         }
+ 
+-        let help_y = below + 36.0;
++        let help_y = below + 18.0;
+         if tab == SettingsTab::Account {
+             p.paragraph(window, tr!("Settings only offer the picture sizes and frame rates your membership includes.", "Configuración solo ofrece los tamaños de imagen y cuadros por segundo que incluye tu membresía."), Rect::new(MARGIN, help_y, SETTINGS_W, 120.0), 28.0, DIM, Align::Left);
+         } else if !on_tabs {
+@@ -2522,11 +2528,22 @@ fn stats_rows(profile: Option<&Profile>, stats: Option<&Stats>) -> Vec<(&'static
+         let lag = stats.display_lag_ms.map(|ms| ms as f64);
+         rows.push((tr!("Display lag", "Retraso de pantalla"), number(lag, 0, "ms"), lag.is_some_and(|ms| ms > 100.0)));
+     }
++    if TV || cfg!(feature = "sim") {
++        let (queued, empty, sound_gap) = gfn_sink::audio_health();
++        let (frame_gap, wait) = gfn_sink::video_health();
++        let network = gfn_luna::wifi::listen_status();
++        let socket = opennow_streamer_core::recent_socket_gap_ms();
++        rows.push((tr!("Peak packet gap", "Pausa entre paquetes"), number(socket.map(f64::from), 0, "ms"), socket.is_some_and(|ms| ms >= 80)));
++        rows.push((tr!("Video gap / queue", "Pausa / cola de video"), format!("{frame_gap} / {wait} ms"), frame_gap >= 80 || wait > 40));
++        rows.push((tr!("Audio gap / queue", "Pausa / cola de audio"), format!("{sound_gap} / {queued} ms"), sound_gap >= 80 || queued > 65));
++        rows.push((tr!("Audio underruns", "Cortes de audio"), empty.to_string(), empty > 0));
++        rows.push(("Wi-Fi Direct", network.to_owned(), network == "Unavailable"));
++    }
+     rows
+ }
+ 
+ fn brand(p: &mut Painter, window: &mut Window) {
+-    p.text(window, "GeForce NOW", MARGIN, 64.0, 48.0, TEXT, true, Align::Left);
++    p.text(window, "GFN C9 Test", MARGIN, 64.0, 48.0, TEXT, true, Align::Left);
+ }
+ 
+ /// How to reach the menu during a stream, for the device in hand. Statistics and the keyboard are
+diff --git a/crates/gfn-input/src/evdev.rs b/crates/gfn-input/src/evdev.rs
+index 958d722..1dc6e28 100644
+--- a/crates/gfn-input/src/evdev.rs
++++ b/crates/gfn-input/src/evdev.rs
+@@ -355,6 +355,7 @@ mod linux {
+ 
+     pub fn run(sender: &Sender<PadEvent>, rumble: &Sender<Command>, grab: &AtomicBool, wake: &dyn Fn()) {
+         let mut pads: Vec<Pad> = Vec::new();
++        let mut polled: Vec<libc::pollfd> = Vec::with_capacity(4);
+         // Nodes looked at and found not to be controllers (or unreadable), until they go away.
+         let mut skipped: HashSet<String> = HashSet::new();
+         let mut next_id = FIRST_ID;
+@@ -397,7 +398,8 @@ mod linux {
+                 std::thread::sleep(RESCAN_EVERY);
+                 continue;
+             }
+-            let mut polled: Vec<libc::pollfd> = pads.iter().map(|p| libc::pollfd { fd: p.fd, events: libc::POLLIN, revents: 0 }).collect();
++            polled.clear();
++            polled.extend(pads.iter().map(|p| libc::pollfd { fd: p.fd, events: libc::POLLIN, revents: 0 }));
+             let ready = unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, RESCAN_EVERY.as_millis() as i32) };
+             if ready <= 0 {
+                 continue;
+diff --git a/crates/gfn-luna/src/wifi.rs b/crates/gfn-luna/src/wifi.rs
+index 6766709..74c8aa8 100644
+--- a/crates/gfn-luna/src/wifi.rs
++++ b/crates/gfn-luna/src/wifi.rs
+@@ -7,6 +7,19 @@
+ //! Direct itself stays as it was.
+ 
+ use std::time::Duration;
++use std::sync::atomic::{AtomicU8, Ordering};
++static LISTEN_STATUS: AtomicU8 = AtomicU8::new(0);
++
++/// Read by the overlay. No extra service calls during gameplay.
++pub fn listen_status() -> &'static str {
++    match LISTEN_STATUS.load(Ordering::Relaxed) {
++        1 => "Already off",
++        2 => "Paused",
++        3 => "Unavailable",
++        4 => "Pause requested",
++        _ => "Idle",
++    }
++}
+ 
+ use serde_json::{Value, json};
+ 
+@@ -20,13 +33,25 @@ pub struct Quiet(());
+ impl Quiet {
+     /// `None` if the TV was not listening, or will not say or stop.
+     pub fn start() -> Option<Self> {
+-        match call("getstate", &json!({})).and_then(|state| if listening(&state) { set_listening(false).map(|()| true) } else { Ok(false) }) {
++        match call("getstate", &json!({})).and_then(|state| if listening(&state) {
++            set_listening(false).map(|()| true)
++        } else if state["P2P"] == "disabled" || state["listenState"] == "disabled" {
++            Ok(false)
++        } else {
++            Err("unknown discovery state".to_owned())
++        }) {
+             Ok(true) => {
+                 println!("wifi: not listening for Wi-Fi Direct during the stream");
++                let paused = call("getstate", &json!({})).is_ok_and(|s| s["listenState"] == "disabled");
++                LISTEN_STATUS.store(if paused { 2 } else { 4 }, Ordering::Relaxed);
+                 Some(Self(()))
+             }
+-            Ok(false) => None,
++            Ok(false) => {
++                LISTEN_STATUS.store(1, Ordering::Relaxed);
++                None
++            },
+             Err(error) => {
++                LISTEN_STATUS.store(3, Ordering::Relaxed);
+                 eprintln!("wifi: {error}");
+                 None
+             }
+@@ -36,6 +61,7 @@ impl Quiet {
+ 
+ impl Drop for Quiet {
+     fn drop(&mut self) {
++        LISTEN_STATUS.store(0, Ordering::Relaxed);
+         match set_listening(true) {
+             Ok(()) => println!("wifi: listening for Wi-Fi Direct again"),
+             Err(error) => eprintln!("wifi: {error}"),
+diff --git a/crates/gfn-probe/src/main.rs b/crates/gfn-probe/src/main.rs
+index 8c78e78..516489c 100644
+--- a/crates/gfn-probe/src/main.rs
++++ b/crates/gfn-probe/src/main.rs
+@@ -218,11 +218,13 @@ fn play_file(args: &[String]) -> Result<(), String> {
+         }
+         for event in video.events().try_iter() {
+             match event {
+-                Event::FrameReady { pts } => {
++                Event::FrameReady { pts, at } => {
+                     if live {
+-                        lags.push((i64::try_from(opened.elapsed().as_nanos()).unwrap_or(0) - pts) / 1_000_000);
++                        if let Some(lag) = video.callback_lag_ms(opened, pts, at) {
++                            lags.push(lag);
++                        }
+                     }
+-                    first_frame.get_or_insert_with(|| start.elapsed());
++                    first_frame.get_or_insert_with(|| at.saturating_duration_since(start));
+                 }
+                 Event::Resized { width, height } => {
+                     println!("{:.1}s picture is {width}x{height}", start.elapsed().as_secs_f64());
+diff --git a/crates/gfn-sink/src/audio.rs b/crates/gfn-sink/src/audio.rs
+index d3fa800..3f4ba67 100644
+--- a/crates/gfn-sink/src/audio.rs
++++ b/crates/gfn-sink/src/audio.rs
+@@ -1,25 +1,91 @@
+ use std::collections::VecDeque;
+ use std::sync::mpsc::Sender;
+-use std::sync::{Arc, Condvar, Mutex};
++use std::sync::{Arc, Condvar, Mutex, OnceLock};
++use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
++use std::time::Instant;
+ use std::thread::JoinHandle;
+ 
+ use gfn_sdl::AudioOut;
+ use opennow_streamer_platform_webos::{EncodedFrame, MediaCodec, MediaFeedback, PushOutcome};
+ 
+ pub const SAMPLE_RATE: u32 = 48_000;
+-/// Ten 20 ms packets: the official client's adaptive ceiling (OpenNOW media.rs).
++/// Keep the compressed queue bounded. Opus packet duration can vary.
+ const QUEUE_CAPACITY: usize = 10;
+-/// Output backlog beyond which packets are skipped: cloud gaming trades a click for latency.
+-const MAX_OUTPUT_BACKLOG_MS: u32 = 120;
+-/// Silence queued ahead of the first packet and after the device ran dry, so ordinary network
+-/// jitter between 20 ms packets is absorbed instead of heard as a gap per late packet.
+-const CUSHION_MS: u32 = 40;
+-const CUSHION: [i16; (SAMPLE_RATE * CUSHION_MS / 1000) as usize * 2] = [0; (SAMPLE_RATE * CUSHION_MS / 1000) as usize * 2];
++const MAX_OUTPUT_BACKLOG_MS: u32 = 80;
++const CUSHION_MS: u32 = 30;
++const STEREO_PER_MS: usize = (SAMPLE_RATE / 1000) as usize * 2;
++const CUSHION: [i16; STEREO_PER_MS * CUSHION_MS as usize] = [0; STEREO_PER_MS * CUSHION_MS as usize];
++const LIVE_TAIL: usize = STEREO_PER_MS * 40;
++
++// Telemetry has one writer per counter. A queue estimate decays even if the network
++// goes completely quiet. No polling thread or lock on the UI path.
++static QUEUE: AtomicU64 = AtomicU64::new(0);
++static UNDERRUNS: AtomicU32 = AtomicU32::new(0);
++static GAPS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
++
++fn now_ms() -> u32 {
++    static START: OnceLock<Instant> = OnceLock::new();
++    START.get_or_init(Instant::now).elapsed().as_millis() as u32
++}
++
++fn stamped(when: u32, value: u32) -> u64 {
++    (u64::from(when) << 32) | u64::from(value)
++}
++
++fn remaining(sample: u64, now: u32) -> u32 {
++    (sample as u32).saturating_sub(now.wrapping_sub((sample >> 32) as u32))
++}
++
++fn note_gap(bins: &[AtomicU64; 10], now: u32, gap: u32) {
++    let second = now / 1000;
++    let bin = &bins[second as usize % bins.len()];
++    let old = bin.load(Relaxed);
++    if (old >> 32) as u32 != second || gap > old as u32 {
++        bin.store(stamped(second, gap), Relaxed);
++    }
++}
++
++fn recent_gap(bins: &[AtomicU64; 10], now: u32) -> u32 {
++    bins.iter().map(|bin| bin.load(Relaxed))
++        .filter(|&v| (now / 1000).wrapping_sub((v >> 32) as u32) < bins.len() as u32)
++        .map(|v| v as u32).max().unwrap_or(0)
++}
++
++/// Estimated SDL software queue in ms, session queue underruns, and the longest
++/// completed gap in audio arrivals over the current and previous nine seconds.
++/// Arrival here includes transport work and scheduling ahead of the decoder.
++pub fn audio_health() -> (u32, u32, u32) {
++    let sample = QUEUE.load(Relaxed);
++    let now = now_ms();
++    (remaining(sample, now), UNDERRUNS.load(Relaxed), recent_gap(&GAPS, now))
++}
++
++/// Don't add another full cushion to the first real sound after a long network
++/// stall. Late packets often arrive together, providing their own cushion.
++fn recovery(started: bool, queued: u32, gap: u32, burst: bool) -> (bool, u32) {
++    if queued != 0 { return (false, 0); }
++    let pad = if burst { 0 } else if started && gap >= MAX_OUTPUT_BACKLOG_MS { 10 } else { CUSHION_MS };
++    (started, pad)
++}
++
++/// Keep only the most recent 40 ms of real stereo PCM. On a delayed burst this
++/// lets us discard the stale front of SDL's queue instead of dropping fresh sound.
++fn append_tail(tail: &mut VecDeque<i16>, block: &[i16]) {
++    let block = &block[block.len().saturating_sub(LIVE_TAIL)..];
++    let discard = (tail.len() + block.len()).saturating_sub(LIVE_TAIL);
++    if discard != 0 {
++        tail.drain(..discard);
++    }
++    tail.extend(block.iter().copied());
++}
++
+ const MAX_FRAME_SAMPLES_PER_CHANNEL: usize = 5_760;
+ 
+ #[derive(Default)]
+ struct State {
+-    packets: VecDeque<EncodedFrame>,
++    packets: VecDeque<(EncodedFrame, u32)>,
++    last_arrival: Option<u32>,
++    reset: bool,
+     paused: bool,
+     stopped: bool,
+ }
+@@ -47,6 +113,9 @@ pub struct AudioPipeline {
+ 
+ impl AudioPipeline {
+     pub fn start(output: AudioOut, feedback: Sender<MediaFeedback>) -> Self {
++        QUEUE.store(0, Relaxed);
++        UNDERRUNS.store(0, Relaxed);
++        for bin in &GAPS { bin.store(0, Relaxed); }
+         let shared = Arc::new(Shared { state: Mutex::default(), wake: Condvar::new(), feedback });
+         let worker_shared = Arc::clone(&shared);
+         let worker = std::thread::Builder::new()
+@@ -70,9 +139,19 @@ impl AudioPipeline {
+             self.shared.dropped(1);
+             outcome = PushOutcome::DroppedOldest;
+         }
+-        state.packets.push_back(packet);
++        let now = now_ms();
++        let gap = if crate::backgrounded() {
++            state.last_arrival = None;
++            0
++        } else if let Some(last) = state.last_arrival.replace(now) {
++            let gap = now.wrapping_sub(last);
++            note_gap(&GAPS, now, gap);
++            gap
++        } else { 0 };
++        let wake = state.packets.is_empty();
++        state.packets.push_back((packet, gap));
+         drop(state);
+-        self.shared.wake.notify_one();
++        if wake { self.shared.wake.notify_one(); }
+         outcome
+     }
+ 
+@@ -81,6 +160,8 @@ impl AudioPipeline {
+         state.paused = paused;
+         if paused {
+             state.packets.clear();
++            state.last_arrival = None;
++            state.reset = true;
+         }
+     }
+ 
+@@ -91,6 +172,7 @@ impl AudioPipeline {
+         if let Some(worker) = worker {
+             let _ = worker.join();
+         }
++        QUEUE.store(0, Relaxed);
+     }
+ }
+ 
+@@ -98,14 +180,14 @@ fn run(shared: &Shared, output: &AudioOut) {
+     let mut decoder: Option<(u8, opus::Decoder)> = None;
+     let mut pcm = vec![0i16; MAX_FRAME_SAMPLES_PER_CHANNEL * 2];
+     let mut consecutive_errors = 0u32;
+-    let (mut underruns, mut backlog_drops) = (0u64, 0u64);
++    let mut resyncs = 0u64;
++    let mut tail = VecDeque::with_capacity(LIVE_TAIL);
++    let mut started = false;
+     let mut upmixed = Vec::with_capacity(pcm.len() * 2);
+     let mut last_report = std::time::Instant::now();
+-    // The longest wait between packets since the last report.
+-    let (mut last_packet, mut max_gap) = (std::time::Instant::now(), std::time::Duration::ZERO);
+     let mut silent = false;
+     loop {
+-        let packet = {
++        let ((packet, gap), burst, reset) = {
+             let mut state = shared.lock();
+             loop {
+                 if state.stopped {
+@@ -113,23 +195,22 @@ fn run(shared: &Shared, output: &AudioOut) {
+                     return;
+                 }
+                 if let Some(packet) = state.packets.pop_front() {
+-                    break packet;
++                    break (packet, !state.packets.is_empty(), std::mem::take(&mut state.reset));
+                 }
+                 state = shared.wake.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+             }
+         };
+-        // Off screen the game is not heard over whatever the TV shows instead.
+-        if crate::backgrounded() {
+-            if !silent {
+-                silent = true;
+-                output.clear();
+-            }
+-            last_packet = std::time::Instant::now();
+-            continue;
++        // A resume starts a new playout timeline, not a network underrun.
++        let background = crate::backgrounded();
++        if reset || (background && !silent) {
++            output.clear();
++            QUEUE.store(0, Relaxed);
++            tail.clear();
++            started = false;
++            decoder = None;
+         }
+-        silent = false;
+-        max_gap = max_gap.max(last_packet.elapsed());
+-        last_packet = std::time::Instant::now();
++        silent = background;
++        if background { continue; }
+         let MediaCodec::Opus { channels } = packet.codec else { continue };
+         if decoder.as_ref().is_none_or(|(c, _)| *c != channels) {
+             let layout = match channels {
+@@ -159,21 +240,6 @@ fn run(shared: &Shared, output: &AudioOut) {
+         match opus.decode(&packet.data, &mut pcm, false) {
+             Ok(samples_per_channel) => {
+                 consecutive_errors = 0;
+-                let queued_ms = output.queued_ms();
+-                if queued_ms > MAX_OUTPUT_BACKLOG_MS {
+-                    backlog_drops += 1;
+-                    shared.dropped(1);
+-                    continue;
+-                }
+-                if queued_ms == 0 {
+-                    underruns += 1;
+-                    let _ = output.queue(&CUSHION);
+-                }
+-                if last_report.elapsed() >= std::time::Duration::from_secs(10) {
+-                    eprintln!("audio: underruns={underruns} backlog-drops={backlog_drops} queued={}ms max-gap={}ms", output.queued_ms(), max_gap.as_millis());
+-                    max_gap = std::time::Duration::ZERO;
+-                    last_report = std::time::Instant::now();
+-                }
+                 let samples = samples_per_channel * usize::from(*channels);
+                 let block = if *channels == 1 {
+                     upmixed.clear();
+@@ -182,8 +248,44 @@ fn run(shared: &Shared, output: &AudioOut) {
+                 } else {
+                     &pcm[..samples]
+                 };
+-                if let Err(message) = output.queue(block) {
++                let queued = output.queued_ms();
++                let (underrun, pad) = recovery(started, queued, gap, burst);
++                if queued == 0 { tail.clear(); }
++                if underrun {
++                    UNDERRUNS.fetch_add(1, Relaxed);
++                    started = false;
++                }
++                append_tail(&mut tail, block);
++                let mut before = queued;
++                let pending = (queued + pad) as usize * STEREO_PER_MS + block.len();
++                let play = if pending > MAX_OUTPUT_BACKLOG_MS as usize * STEREO_PER_MS {
++                    // More than 80 ms is waiting, so the final 40 ms is all unplayed.
++                    // Preserve Opus history and catch up in one step.
++                    output.clear();
++                    before = 0;
++                    resyncs += 1;
++                    &*tail.make_contiguous()
++                } else {
++                    if pad != 0 {
++                        if let Err(message) = output.queue(&CUSHION[..pad as usize * STEREO_PER_MS]) {
++                            let _ = shared.feedback.send(MediaFeedback::OutputError { message });
++                        } else {
++                            before += pad;
++                        }
++                    }
++                    block
++                };
++                if let Err(message) = output.queue(play) {
+                     let _ = shared.feedback.send(MediaFeedback::OutputError { message });
++                    tail.clear();
++                } else {
++                    started = true;
++                    QUEUE.store(stamped(now_ms(), before + (play.len() / STEREO_PER_MS) as u32), Relaxed);
++                }
++                if last_report.elapsed() >= std::time::Duration::from_secs(10) {
++                    let (queued, underruns, max_gap) = audio_health();
++                    eprintln!("audio: underruns={underruns} resyncs={resyncs} queued={queued}ms max-gap={max_gap}ms");
++                    last_report = std::time::Instant::now();
+                 }
+             }
+             Err(error) => {
+@@ -196,3 +298,52 @@ fn run(shared: &Shared, output: &AudioOut) {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn gap_peak_ages_out_and_buckets_are_reused() {
++        let bins = [const { AtomicU64::new(0) }; 10];
++        note_gap(&bins, 210, 200);
++        note_gap(&bins, 230, 20);
++        note_gap(&bins, 5000, 40);
++        assert_eq!(recent_gap(&bins, 9999), 200);
++        assert_eq!(recent_gap(&bins, 10000), 40);
++        note_gap(&bins, 10004, 5);
++        assert_eq!(recent_gap(&bins, 15000), 5);
++        assert_eq!(recent_gap(&bins, 20000), 0);
++    }
++
++    #[test]
++    fn queue_estimate_drains_during_network_silence() {
++        let sample = stamped(123, 40);
++        assert_eq!(remaining(sample, 133), 30);
++        assert_eq!(remaining(sample, 323), 0);
++        assert_eq!(remaining(stamped(u32::MAX - 4, 20), 5), 10);
++    }
++
++    #[test]
++    fn bounded_recovery_has_no_extra_silence_on_bursts() {
++        assert_eq!(recovery(false, 0, 0, false), (false, 30));
++        assert_eq!(recovery(false, 0, 200, false), (false, 30));
++        assert_eq!(recovery(true, 5, 20, false), (false, 0));
++        assert_eq!(recovery(true, 0, 20, false), (true, 30));
++        assert_eq!(recovery(true, 0, 200, false), (true, 10));
++        assert_eq!(recovery(true, 0, 200, true), (true, 0));
++    }
++
++    #[test]
++    fn late_burst_keeps_latest_stereo_samples() {
++        let mut tail = VecDeque::with_capacity(LIVE_TAIL);
++        for n in 0..10 {
++            append_tail(&mut tail, &[n; STEREO_PER_MS * 5]);
++        }
++        assert_eq!(tail.len(), LIVE_TAIL);
++        assert_eq!(tail[0], 2);
++        assert_eq!(tail[LIVE_TAIL - 1], 9);
++        append_tail(&mut tail, &[10; STEREO_PER_MS * 80]);
++        assert_eq!(tail, vec![10; LIVE_TAIL]);
++    }
++}
+diff --git a/crates/gfn-sink/src/lib.rs b/crates/gfn-sink/src/lib.rs
+index 9ffcefa..947f812 100644
+--- a/crates/gfn-sink/src/lib.rs
++++ b/crates/gfn-sink/src/lib.rs
+@@ -32,7 +32,7 @@ use opennow_streamer_platform_webos::{
+ use opennow_streamer_protocol::{CodecCapability, VideoBackendCapability};
+ 
+ use gfn_sdl::{Audio, AudioOut};
+-pub use video::{VideoStats, VideoStatsWindow};
++pub use audio::audio_health; pub use video::{VideoStats, VideoStatsWindow, video_health};
+ pub use opennow_streamer_platform_webos::{MediaRuntime, MediaStreamConfig, MediaVideoCodec, create_runtime};
+ 
+ /// Milliseconds from handing a frame to the decoder to seeing it on screen, averaged over the last
+diff --git a/crates/gfn-sink/src/starfish.rs b/crates/gfn-sink/src/starfish.rs
+index 580c7a4..a98503e 100644
+--- a/crates/gfn-sink/src/starfish.rs
++++ b/crates/gfn-sink/src/starfish.rs
+@@ -1,12 +1,10 @@
+ //! The TV's hardware decoder: access units go straight into StarfishMediaAPIs, which presents
+ //! them on the video plane beneath the transparent UI.
+ 
+-use std::collections::VecDeque;
+ use std::sync::Arc;
+ use std::time::{Duration, Instant};
+ 
+ use crate::picture_window::PictureWindow;
+-use gfn_starfish::bitstream::nal_kinds;
+ use gfn_starfish::pacing::Pacer;
+ use gfn_starfish::{hdr_changed, needs_envelope};
+ use gfn_starfish::{Event, FeedResult, LoadPayload, OpenConfig, Rect, StarfishVideo, VideoCodec};
+@@ -15,24 +13,8 @@ use opennow_streamer_platform_webos::{EncodedFrame, MediaStreamConfig, MediaVide
+ use crate::refresh::Refresh;
+ use crate::{Decoded, DecoderFactory, VideoDecoder};
+ 
+-/// Frames remembered for the log when the picture stops.
+-const REMEMBERED: usize = 90;
+-/// Developer aid: while this file exists, the frames around a stopped picture are kept in
+-/// [`STOPPED_FILE`], to be played again with gfn-probe.
+-const RECORD_FILE: &str = "/tmp/io.github.gfnwebos.record";
+-const STOPPED_FILE: &str = "/tmp/io.github.gfnwebos.stopped";
+-
+-struct Remembered {
+-    index: Option<u32>,
+-    /// NAL unit types.
+-    kinds: Vec<u8>,
+-    bytes: usize,
+-    data: Option<Arc<[u8]>>,
+-}
+-
+ struct StarfishDecoder {
+     video: StarfishVideo,
+-    codec: VideoCodec,
+     /// The player can change the size of the picture.
+     adaptive: bool,
+     /// Declared as another picture than its own ([`crate::declared_picture`]).
+@@ -42,8 +24,6 @@ struct StarfishDecoder {
+     /// Frames taken since one was last shown.
+     unshown: u32,
+     fps: u32,
+-    recent: VecDeque<Remembered>,
+-    recording: bool,
+     opened: Instant,
+     /// Only for H.265: the same pictures in H.264 stay clean.
+     refresh: Option<Refresh>,
+@@ -55,8 +35,6 @@ struct StarfishDecoder {
+     picture: PictureWindow,
+     /// Whether the picture is HDR, as the pipeline first told it.
+     hdr: Option<i64>,
+-    /// When [`TUNING_FILE`] last changed as this pipeline opened, and when that was last looked at.
+-    tuning: (Option<std::time::SystemTime>, Instant),
+ }
+ 
+ /// How long a fresh decoder may take frames without showing one before it is given up on.
+@@ -103,17 +81,6 @@ impl StarfishDecoder {
+     fn report_stopped(&self) {
+         let uptime = std::fs::read_to_string("/proc/uptime").unwrap_or_default();
+         eprintln!("starfish: no picture shown for {} frames, uptime {}", self.unshown, uptime.trim());
+-        // Ordinary frames are left out.
+-        for frame in self.recent.iter().filter(|frame| frame.kinds != [1]) {
+-            eprintln!("starfish: frame {:?}: NAL units {:?}, {} bytes", frame.index, frame.kinds, frame.bytes);
+-        }
+-        if self.recording {
+-            let stream: Vec<u8> = self.recent.iter().filter_map(|frame| frame.data.as_deref()).flatten().copied().collect();
+-            match std::fs::write(STOPPED_FILE, &stream) {
+-                Ok(()) => eprintln!("starfish: {} bytes kept in {STOPPED_FILE}", stream.len()),
+-                Err(error) => eprintln!("starfish: {STOPPED_FILE}: {error}"),
+-            }
+-        }
+     }
+ }
+ 
+@@ -150,6 +117,7 @@ struct Stats {
+     /// The video sink's own counters (callback types 47 / 46, `streamQualityInfo`).
+     sink_displayed: i64,
+     sink_dropped: i64,
++    max_callback_wait_us: u128,
+     max_feed_us: u128,
+     max_gap_us: u128,
+     last_feed: Option<Instant>,
+@@ -167,6 +135,7 @@ impl Stats {
+             lag_samples: 0,
+             sink_displayed: 0,
+             sink_dropped: 0,
++            max_callback_wait_us: 0,
+             max_feed_us: 0,
+             max_gap_us: 0,
+             last_feed: None,
+@@ -178,7 +147,7 @@ impl Stats {
+             return;
+         }
+         eprintln!(
+-            "starfish: fed={} presented={} buffer-full-drops={} plane-lag avg={}ms min={}ms max={}ms sink-displayed={} sink-dropped={} max-feed={}us max-gap={}us",
++            "starfish: fed={} presented={} buffer-full-drops={} plane-lag avg={}ms min={}ms max={}ms sink-displayed={} sink-dropped={} max-callback-wait={}us max-feed={}us max-gap={}us",
+             self.fed,
+             presented,
+             self.full,
+@@ -187,6 +156,7 @@ impl Stats {
+             self.lag_max,
+             self.sink_displayed,
+             self.sink_dropped,
++            self.max_callback_wait_us,
+             self.max_feed_us,
+             self.max_gap_us,
+         );
+@@ -210,15 +180,7 @@ impl VideoDecoder for StarfishDecoder {
+         };
+         self.last_index = frame.frame_index;
+         let pts = self.pacer.stamp(arrival, if skipped < 600 { skipped } else { 0 });
+-        if self.recent.len() == REMEMBERED {
+-            self.recent.pop_front();
+-        }
+-        self.recent.push_back(Remembered {
+-            index: frame.frame_index,
+-            kinds: nal_kinds(self.codec, &frame.data),
+-            bytes: frame.data.len(),
+-            data: self.recording.then(|| Arc::clone(&frame.data)),
+-        });
++        // Direct feed without a full-frame diagnostic NAL scan and playback capture.
+         // A full source buffer means the decoder is behind; waiting only adds latency.
+         let started = Instant::now();
+         if let Some(last) = self.stats.last_feed {
+@@ -243,15 +205,15 @@ impl VideoDecoder for StarfishDecoder {
+         let mut restart = false;
+         for event in self.video.events().try_iter() {
+             match event {
+-                Event::FrameReady { pts } => {
++                Event::FrameReady { pts, at } => {
+                     if self.presented == 0 {
+                         crate::set_reports_shown(true);
+                     }
+                     self.presented += 1;
+                     self.unshown = 0;
+-                    let now = i64::try_from(self.opened.elapsed().as_nanos()).unwrap_or(i64::MAX);
+-                    let lag = (now - pts) / 1_000_000;
+                     let stats = &mut self.stats;
++                    stats.max_callback_wait_us = stats.max_callback_wait_us.max(at.elapsed().as_micros());
++                    let Some(lag) = self.video.callback_lag_ms(self.opened, pts, at) else { continue };
+                     (stats.lag_min, stats.lag_max) = (stats.lag_min.min(lag), stats.lag_max.max(lag));
+                     stats.lag_sum += lag;
+                     stats.lag_samples += 1;
+@@ -297,14 +259,6 @@ impl VideoDecoder for StarfishDecoder {
+             }
+             return Err(error);
+         }
+-        if !restart && self.tuning.1.elapsed() >= Duration::from_secs(1) {
+-            self.tuning.1 = Instant::now();
+-            // Developer aid: a changed tuning file takes effect in a fresh pipeline, mid-stream.
+-            if tuning_changed() != self.tuning.0 {
+-                eprintln!("starfish: {TUNING_FILE} changed");
+-                restart = true;
+-            }
+-        }
+         if restart {
+             return Ok(Decoded::Restart);
+         }
+@@ -342,7 +296,6 @@ pub fn decoder_factory(app_id: String, display: Rect) -> Arc<DecoderFactory> {
+             eprintln!("starfish: {}x{} at {} fps declared as {width}x{height} at {fps} fps", config.width, config.height, config.fps);
+         }
+         let borrowed = payload.envelope.is_some();
+-        let payload = tuned(payload);
+         let adaptive = payload.adaptive;
+         let video = StarfishVideo::open(OpenConfig {
+             app_id: app_id.clone(),
+@@ -356,15 +309,12 @@ pub fn decoder_factory(app_id: String, display: Rect) -> Arc<DecoderFactory> {
+         })?;
+         Ok(Box::new(StarfishDecoder {
+             video,
+-            codec,
+             adaptive,
+             borrowed,
+             pacer: Pacer::new(config.fps),
+             last_index: None,
+             unshown: 0,
+             fps: config.fps.max(30),
+-            recent: VecDeque::with_capacity(REMEMBERED),
+-            recording: std::path::Path::new(RECORD_FILE).exists(),
+             opened: Instant::now(),
+             refresh: (codec == VideoCodec::H265).then(|| Refresh::new(Instant::now())),
+             presented: 0,
+@@ -372,38 +322,6 @@ pub fn decoder_factory(app_id: String, display: Rect) -> Arc<DecoderFactory> {
+             lag_window: (Instant::now(), 0, 0),
+             picture: PictureWindow::new(Instant::now()),
+             hdr: None,
+-            tuning: (tuning_changed(), Instant::now()),
+         }) as Box<dyn VideoDecoder>)
+     })
+ }
+-
+-/// Developer aid for latency experiments: `key=value` lines in this file override the load
+-/// payload at each stream start, so variants are compared without reinstalling. The app jail's
+-/// `/tmp` is the TV's.
+-const TUNING_FILE: &str = "/tmp/io.github.gfnwebos.starfish";
+-
+-fn tuning_changed() -> Option<std::time::SystemTime> {
+-    std::fs::metadata(TUNING_FILE).and_then(|meta| meta.modified()).ok()
+-}
+-
+-fn tuned(mut payload: LoadPayload) -> LoadPayload {
+-    let Ok(tuning) = std::fs::read_to_string(TUNING_FILE) else { return payload };
+-    for line in tuning.lines() {
+-        let Some((key, value)) = line.split_once('=') else { continue };
+-        let (key, value) = (key.trim(), value.trim());
+-        let flag = value == "true";
+-        match key {
+-            "provider" => payload.provider = value.to_owned(),
+-            "contents_type" => payload.contents_type = if value == "LIVE" { "LIVE" } else { "WEBRTC" },
+-            "video_buffer_max" => payload.video_buffer_max = value.parse().unwrap_or(payload.video_buffer_max),
+-            "adaptive" => payload.adaptive = flag,
+-            "low_delay" => payload.low_delay = flag,
+-            "audio_sync" => payload.audio_sync = flag,
+-            "pause_at_decode_time" => payload.pause_at_decode_time = flag,
+-            "corrupted_frame_info" => payload.corrupted_frame_info = flag,
+-            _ => eprintln!("starfish: {TUNING_FILE}: unknown key {key}"),
+-        }
+-    }
+-    eprintln!("starfish: tuned payload {payload:?}");
+-    payload
+-}
+diff --git a/crates/gfn-sink/src/video.rs b/crates/gfn-sink/src/video.rs
+index d8b63b1..679931f 100644
+--- a/crates/gfn-sink/src/video.rs
++++ b/crates/gfn-sink/src/video.rs
+@@ -15,6 +15,67 @@ fn queue_capacity(fps: u32) -> usize {
+     (fps.max(1).div_ceil(4) as usize).clamp(2, 60)
+ }
+ 
++/// Two five-second buckets keep a peak visible for 5–10 seconds without
++/// allocating or retaining one sample per frame.
++const PEAK_WINDOW: Duration = Duration::from_secs(5);
++
++#[derive(Default)]
++struct VideoHealth {
++    start: Option<Instant>,
++    previous: (u32, u32),
++    current: (u32, u32),
++    last_push: Option<Instant>,
++}
++
++impl VideoHealth {
++    fn advance(&mut self, now: Instant) {
++        let start = self.start.get_or_insert(now);
++        let age = now.saturating_duration_since(*start);
++        if age >= PEAK_WINDOW * 2 {
++            self.previous = (0, 0);
++            self.current = (0, 0);
++            *start = now;
++        } else if age >= PEAK_WINDOW {
++            self.previous = std::mem::take(&mut self.current);
++            *start += PEAK_WINDOW;
++        }
++    }
++
++    fn pushed(&mut self, now: Instant) {
++        self.advance(now);
++        if let Some(last) = self.last_push.replace(now) {
++            self.current.0 = self.current.0.max(milliseconds(now.saturating_duration_since(last)));
++        }
++    }
++
++    fn dequeued(&mut self, now: Instant, queued_at: Instant) {
++        self.advance(now);
++        self.current.1 = self.current.1.max(milliseconds(now.saturating_duration_since(queued_at)));
++    }
++
++    fn peaks(&mut self, now: Instant) -> (u32, u32) {
++        self.advance(now);
++        (self.previous.0.max(self.current.0), self.previous.1.max(self.current.1))
++    }
++}
++
++fn milliseconds(elapsed: Duration) -> u32 {
++    u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX)
++}
++
++// One foreground video stream at a time, just like the display-lag counter.
++fn health() -> std::sync::MutexGuard<'static, VideoHealth> {
++    static HEALTH: std::sync::LazyLock<Mutex<VideoHealth>> = std::sync::LazyLock::new(Mutex::default);
++    HEALTH.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
++}
++
++/// Recent peaks in milliseconds: gap between successive compressed frames
++/// arriving at the video queue, then time spent waiting in that queue.
++/// Reading the counters never clears them. Pauses don't count as stalls.
++pub fn video_health() -> (u32, u32) {
++    health().peaks(Instant::now())
++}
++
+ /// Running totals the embedder samples for diagnostics; `take` resets the window.
+ #[derive(Debug, Default)]
+ pub struct VideoStats {
+@@ -67,6 +128,23 @@ struct State {
+     /// Set when a reference was lost; non-key frames are discarded until a keyframe arrives so
+     /// corrupt pictures are never presented.
+     awaiting_keyframe: bool,
++    last_catchup: Option<Instant>,
++}
++
++impl State {
++    // When the decoder really falls behind, request a clean reference in advance
++    // of overflow. Keep the current chain playable while waiting for it.
++    fn should_refresh(&mut self, now: Instant) -> bool {
++        if self.awaiting_keyframe || self.frames.len() < 2
++            || self.last_catchup.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(2))
++            || self.frames.front().is_none_or(|(_, t)| now.saturating_duration_since(*t) < Duration::from_millis(70))
++            || self.frames.iter().any(|(f, _)| f.keyframe)
++        {
++            return false;
++        }
++        self.last_catchup = Some(now);
++        true
++    }
+ }
+ 
+ struct Shared {
+@@ -74,6 +152,7 @@ struct Shared {
+     wake: Condvar,
+     feedback: Sender<MediaFeedback>,
+     capacity: usize,
++    catchup_depth: usize,
+     stats: Arc<VideoStats>,
+ }
+ 
+@@ -105,11 +184,14 @@ impl VideoPipeline {
+         feedback: Sender<MediaFeedback>,
+         stats: Arc<VideoStats>,
+     ) -> Result<Self, String> {
++        *health() = VideoHealth::default();
+         let shared = Arc::new(Shared {
+             state: Mutex::new(State { awaiting_keyframe: true, ..State::default() }),
+             wake: Condvar::new(),
+             feedback,
+             capacity: queue_capacity(config.fps),
++            // 50 ms worth of compressed frames. Keep ordinary jitter intact.
++            catchup_depth: config.fps.div_ceil(20).max(2) as usize,
+             stats,
+         });
+         let (ready_tx, ready_rx) = channel();
+@@ -138,6 +220,7 @@ impl VideoPipeline {
+     }
+ 
+     pub fn push(&self, frame: EncodedFrame) -> PushOutcome {
++        let arrived = Instant::now();
+         let mut state = self.shared.lock();
+         if state.stopped {
+             return PushOutcome::Closed;
+@@ -145,22 +228,43 @@ impl VideoPipeline {
+         if state.paused {
+             return PushOutcome::Paused;
+         }
++        if crate::backgrounded() {
++            health().last_push = None;
++        } else {
++            health().pushed(arrived);
++        }
+         let mut outcome = PushOutcome::Queued;
+-        if !frame.contiguous && !frame.keyframe && !state.awaiting_keyframe {
++        let gap = !frame.contiguous && !frame.keyframe;
++        let behind = state.frames.len() >= self.shared.catchup_depth
++            || state.frames.front().is_some_and(|(_, at)| arrived.saturating_duration_since(*at) >= Duration::from_millis(50));
++        // A fresh keyframe is a safe jump to live, even when the stall released
++        // a whole burst at once. Never cut into a chain of dependent frames.
++        let skip = gap || (frame.keyframe && (behind || state.awaiting_keyframe));
++        if skip && !state.frames.is_empty() {
++            let count = state.frames.len();
++            state.frames.clear();
++            self.shared.dropped(count);
++            outcome = PushOutcome::DroppedOldest;
++        }
++        if gap && !state.awaiting_keyframe {
+             state.awaiting_keyframe = true;
+             self.shared.request_keyframe(&frame.mid, "compressed video discontinuity");
+         }
+         if state.frames.len() >= self.shared.capacity {
+-            let evicted = state.frames.len() + 1 - self.shared.capacity;
++            // Preserve a queued keyframe and its successors when possible.
++            let reference = state.frames.iter().rposition(|(f, _)| f.keyframe).filter(|&i| i > 0);
++            let evicted = reference.unwrap_or(1);
+             state.frames.drain(..evicted);
+             self.shared.dropped(evicted);
+-            if !state.awaiting_keyframe {
++            if reference.is_none() && !state.awaiting_keyframe {
+                 state.awaiting_keyframe = true;
+                 self.shared.request_keyframe(&frame.mid, "video queue overflow");
+             }
+             outcome = PushOutcome::DroppedOldest;
++        } else if !frame.keyframe && !crate::backgrounded() && state.should_refresh(arrived) {
++            self.shared.request_keyframe(&frame.mid, "decoder catching up");
+         }
+-        state.frames.push_back((frame, Instant::now()));
++        state.frames.push_back((frame, arrived));
+         self.shared.stats.depth_max.fetch_max(state.frames.len() as u64, Ordering::Relaxed);
+         drop(state);
+         self.shared.wake.notify_one();
+@@ -171,6 +275,7 @@ impl VideoPipeline {
+         let mut state = self.shared.lock();
+         state.paused = paused;
+         if paused {
++            *health() = VideoHealth::default();
+             let dropped = state.frames.len();
+             state.frames.clear();
+             if dropped > 0 {
+@@ -190,6 +295,7 @@ impl VideoPipeline {
+         if let Some(worker) = worker {
+             let _ = worker.join();
+         }
++        *health() = VideoHealth::default();
+     }
+ }
+ 
+@@ -257,6 +363,9 @@ fn run(
+             broken = None;
+             continue;
+         }
++        // Measure before a potential decoder reopen, which isn't queue time.
++        let dequeued = Instant::now();
++        health().dequeued(dequeued, queued_at);
+         if decoder.is_none() {
+             let (since, _) = broken.get_or_insert_with(|| (Instant::now(), "decoder closed in background".into()));
+             let since = *since;
+@@ -361,6 +470,38 @@ mod tests {
+     use std::sync::mpsc::Receiver;
+     use std::time::Duration;
+ 
++    #[test]
++    fn peaks_age_out_independently_and_reads_do_not_reset_them() {
++        let start = Instant::now();
++        let ms = |n| start + Duration::from_millis(n);
++        let mut health = VideoHealth::default();
++        health.pushed(ms(0));
++        health.pushed(ms(17));
++        health.pushed(ms(222));
++        health.dequeued(ms(223), ms(222));
++        assert_eq!(health.peaks(ms(224)), (205, 1));
++        assert_eq!(health.peaks(ms(224)), (205, 1));
++        health.dequeued(ms(5100), ms(5000));
++        assert_eq!(health.peaks(ms(9999)), (205, 100));
++        assert_eq!(health.peaks(ms(10000)), (0, 100));
++        assert_eq!(health.peaks(ms(15000)), (0, 0));
++    }
++
++    #[test]
++    fn long_silence_expires_old_peaks_and_pause_restarts_measurement() {
++        let start = Instant::now();
++        let ms = |n| start + Duration::from_millis(n);
++        let mut health = VideoHealth::default();
++        health.pushed(ms(0));
++        health.dequeued(ms(230), ms(10));
++        health.pushed(ms(12000));
++        assert_eq!(health.peaks(ms(12001)), (12000, 0));
++        health.last_push = None;
++        health.pushed(ms(24000));
++        health.pushed(ms(24016));
++        assert_eq!(health.peaks(ms(24020)), (16, 0));
++    }
++
+     /// While the gate is closed `decode` blocks, which pins the worker so queue states are exact.
+     type Gate = Arc<(Mutex<bool>, Condvar)>;
+ 
+@@ -462,6 +603,49 @@ mod tests {
+         assert_eq!(video.push(frame(6, true)), PushOutcome::Closed);
+     }
+ 
++    #[test]
++    fn stall_recovers_at_the_next_independent_frame() {
++        let gate: Gate = Arc::new((Mutex::new(false), Condvar::new()));
++        let (video, decoded, feedback) = gated_pipeline(60, Arc::clone(&gate));
++        video.push(frame(1, true));
++        settle(&decoded, 1);
++        // A 12-frame backlog at 60 fps, followed by a fresh keyframe.
++        for n in 2..14 { video.push(frame(n, false)); }
++        let outcome = video.push(frame(14, true));
++        video.push(frame(15, false));
++        open(&gate);
++        settle(&decoded, 3);
++        video.stop();
++        assert_eq!(outcome, PushOutcome::DroppedOldest);
++        assert_eq!(*decoded.lock().unwrap(), vec![1,14,15]);
++        assert!(feedback.try_iter().any(|e| matches!(e, MediaFeedback::QueueDropped { count:12, .. })));
++    }
++
++    #[test]
++    fn jitter_and_unbroken_bursts_preserve_references() {
++        let gate: Gate = Arc::new((Mutex::new(false), Condvar::new()));
++        let (video, decoded, _) = gated_pipeline(60, Arc::clone(&gate));
++        video.push(frame(1, true));
++        settle(&decoded, 1);
++        for n in 2..=13 { video.push(frame(n, n == 3)); }
++        open(&gate);
++        settle(&decoded, 13);
++        video.stop();
++        assert_eq!(*decoded.lock().unwrap(), (1..=13).collect::<Vec<_>>());
++    }
++
++    #[test]
++    fn only_a_real_decoder_backlog_requests_a_refresh() {
++        let at = Instant::now();
++        let mut state = State::default();
++        for n in 1..=6 { state.frames.push_back((frame(n, false), at)); }
++        assert!(!state.should_refresh(at + Duration::from_millis(30)));
++        assert!(state.should_refresh(at + Duration::from_millis(70)));
++        assert!(!state.should_refresh(at + Duration::from_millis(100)));
++        state.frames.push_back((frame(7, true), at));
++        assert!(!state.should_refresh(at + Duration::from_secs(3)));
++    }
++
+     #[test]
+     fn discontinuity_requests_a_keyframe() {
+         let (video, decoded, feedback) = pipeline(60);
+diff --git a/crates/gfn-starfish/src/lib.rs b/crates/gfn-starfish/src/lib.rs
+index 90bf9dc..db885fb 100644
+--- a/crates/gfn-starfish/src/lib.rs
++++ b/crates/gfn-starfish/src/lib.rs
+@@ -13,6 +13,7 @@ mod payload;
+ mod sys;
+ 
+ use std::borrow::Cow;
++use std::collections::VecDeque;
+ use std::ffi::{CStr, CString};
+ use std::marker::PhantomData;
+ use std::os::raw::{c_char, c_int, c_long, c_uint};
+@@ -90,7 +91,8 @@ pub enum FeedResult {
+ 
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum Event {
+-    FrameReady { pts: i64 },
++    /// Time at the pipeline callback, before the next feed drains the event queue.
++    FrameReady { pts: i64, at: Instant },
+     Error { code: i64, message: String },
+     /// The video's pictures have a new size, which a pipeline opened without
+     /// [`LoadPayload::adaptive`] shows as noise: it has to be opened again.
+@@ -160,6 +162,7 @@ pub struct StarfishVideo {
+     stage: Stage,
+     acb: bool,
+     events: Receiver<Event>,
++    feed_times: FeedTimes,
+     _not_send: PhantomData<*const ()>,
+ }
+ 
+@@ -177,6 +180,32 @@ pub fn video_plane() -> VideoPlane {
+     }
+ }
+ 
++/// Only timestamps, never video data. The PTS can differ from actual feed time
++/// because the pacer smooths arrival jitter. Match the callback to its feed.
++#[derive(Default)]
++struct FeedTimes(VecDeque<(i64, Instant)>);
++
++impl FeedTimes {
++    fn record(&mut self, pts: i64, fed: Instant) {
++        if self.0.len() == 128 {
++            self.0.pop_front();
++        }
++        self.0.push_back((pts, fed));
++    }
++
++    fn lag_ms(&self, opened: Instant, pts: i64, at: Instant) -> Option<i64> {
++        // The feed contract requires strictly increasing PTS within a session.
++        // Firmware returning a playback position instead of the exact frame PTS
++        // still gives a useful estimate on the session's local clock.
++        let elapsed = if let Ok(index) = self.0.binary_search_by_key(&pts, |(stamp, _)| *stamp) {
++            at.checked_duration_since(self.0[index].1)?
++        } else {
++            at.checked_duration_since(opened)?.checked_sub(Duration::from_nanos(u64::try_from(pts).ok()?))?
++        };
++        i64::try_from(elapsed.as_millis()).ok()
++    }
++}
++
+ impl StarfishVideo {
+     /// Loads the pipeline and starts playback. Blocks until `loadCompleted` (bounded).
+     pub fn open(config: OpenConfig) -> Result<Self, String> {
+@@ -216,6 +245,7 @@ impl StarfishVideo {
+             stage: Stage::Playing,
+             acb,
+             events: rx,
++            feed_times: FeedTimes::default(),
+             _not_send: PhantomData,
+         };
+         if unsafe { sys::sf_load(json.as_ptr(), epoch) } == 0 {
+@@ -273,15 +303,24 @@ impl StarfishVideo {
+         &self.events
+     }
+ 
++    /// Lag at presentation, independent of how long the callback waited in the queue.
++    pub fn callback_lag_ms(&self, opened: Instant, pts: i64, at: Instant) -> Option<i64> {
++        self.feed_times.lag_ms(opened, pts, at)
++    }
++
+     /// Feeds one Annex-B access unit. `pts_ns` must be monotonic within the session.
+     pub fn feed(&mut self, access_unit: &[u8], pts_ns: i64) -> FeedResult {
+         let Ok(size) = c_uint::try_from(access_unit.len()) else {
+             return FeedResult::Error;
+         };
++        let fed = Instant::now();
+         let verdict = unsafe { sys::sf_feed(access_unit.as_ptr(), size, pts_ns, ES_VIDEO) };
+         self.advance_binding();
+         match verdict as u8 {
+-            b'O' => FeedResult::Accepted,
++            b'O' => {
++                self.feed_times.record(pts_ns, fed);
++                FeedResult::Accepted
++            },
+             b'B' => FeedResult::BufferFull,
+             _ => FeedResult::Error,
+         }
+@@ -405,6 +444,7 @@ fn picture_size(info: &str) -> Option<(u32, u32)> {
+ }
+ 
+ fn on_pipeline_event(epoch: c_uint, raw_kind: c_int, num: i64, message: &str) {
++    let at = Instant::now();
+     let kind = webos4_kind(raw_kind, webos5_numbering());
+     let mut session = lock_session();
+     let current = session.as_mut().filter(|s| s.epoch == epoch);
+@@ -450,7 +490,7 @@ fn on_pipeline_event(epoch: c_uint, raw_kind: c_int, num: i64, message: &str) {
+         }
+     }
+     let event = match kind {
+-        CB_FRAME_READY => Event::FrameReady { pts: num },
++        CB_FRAME_READY => Event::FrameReady { pts: num, at },
+         CB_ERROR => Event::Error { code: num, message: message.to_owned() },
+         _ => Event::Other { kind, num },
+     };
+@@ -561,12 +601,43 @@ mod tests {
+         let (tx, rx) = sync_channel(EVENT_BACKLOG);
+         *lock_session() = Some(SessionState { epoch: 7, events: Some(tx), ..Default::default() });
+         on_pipeline_event(6, CB_FRAME_READY, 1, "");
++        let before = Instant::now();
+         on_pipeline_event(7, CB_FRAME_READY, 2, "");
+-        assert_eq!(rx.try_recv(), Ok(Event::FrameReady { pts: 2 }));
++        let after = Instant::now();
++        let Ok(Event::FrameReady { pts: 2, at }) = rx.try_recv() else { panic!("missing frame callback") };
++        assert!((before..=after).contains(&at));
+         assert!(rx.try_recv().is_err());
+         assert_eq!(lock_session().as_ref().unwrap().frames, 1);
+     }
+ 
++    #[test]
++    fn presentation_lag_excludes_pacing_and_a_delayed_poll() {
++        let start = Instant::now();
++        let ms = |n| start + Duration::from_millis(n);
++        let mut times = FeedTimes::default();
++        // Pacer stamped the frame at 10 ms but it was fed at 20 ms, shown at
++        // 70 ms and dequeued only after the next frame arrived at 270 ms.
++        times.record(10_000_000, ms(20));
++        times.record(270_000_000, ms(270));
++        assert_eq!(times.lag_ms(start, 10_000_000, ms(70)), Some(50));
++        assert_eq!(times.lag_ms(start, 11_000_000, ms(70)), Some(59));
++        assert_eq!(times.lag_ms(start, 270_000_000, ms(70)), None);
++        assert_eq!(times.lag_ms(start, -1, ms(70)), None);
++    }
++
++    #[test]
++    fn feed_times_are_bounded_and_search_across_wraparound() {
++        let start = Instant::now();
++        let mut times = FeedTimes::default();
++        for n in 0..150 {
++            times.record(n * 1_000_000, start + Duration::from_millis(n as u64 + 2));
++        }
++        assert_eq!(times.0.len(), 128);
++        for n in [22, 70, 127, 149] {
++            assert_eq!(times.lag_ms(start, n * 1_000_000, start + Duration::from_millis(n as u64 + 42)), Some(40));
++        }
++    }
++
+     #[test]
+     fn captures_media_id_and_source_info_verbatim() {
+         let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+diff --git a/pkg/appinfo.json b/pkg/appinfo.json
+index c4ea15b..ccd7511 100644
+--- a/pkg/appinfo.json
++++ b/pkg/appinfo.json
+@@ -1,10 +1,10 @@
+ {
+-  "id": "io.github.gfnwebos",
+-  "version": "1.4.3",
+-  "vendor": "GFNwebOS",
++  "id": "local.gfn.c9test",
++  "version": "1.4.4",
++  "vendor": "Local C9 build",
+   "type": "native",
+   "main": "gfn-app",
+-  "title": "GFN webOS",
++  "title": "GFN C9 Test",
+   "appDescription": "Unofficial GeForce NOW client - not affiliated with NVIDIA",
+   "icon": "icon.png",
+   "largeIcon": "largeIcon.png",
+diff --git a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/lib.rs b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/lib.rs
+index fdb18b0..cec5cde 100644
+--- a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/lib.rs
++++ b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/lib.rs
+@@ -42,7 +42,7 @@ use microphone::MicrophoneController;
+ use nvst_rtsp::{ActiveNvstRtspSession, prepare_owned_nvst};
+ use queue_drops::QueueDropReports;
+ 
+-pub use opennow_streamer_transport::{EncodedMediaFrame, MediaConsumer};
++pub use opennow_streamer_transport::{EncodedMediaFrame, MediaConsumer, recent_socket_gap_ms};
+ 
+ #[derive(Clone)]
+ pub struct EventSender {
+diff --git a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/lib.rs b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/lib.rs
+index bc4b4ee..0f13df5 100644
+--- a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/lib.rs
++++ b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/lib.rs
+@@ -17,6 +17,7 @@ mod nvst_input;
+ mod nvst_microphone;
+ mod nvst_network;
+ mod nvst_udp_pump;
++pub use nvst_udp_pump::recent_socket_gap_ms;
+ 
+ pub use frame_stage_timing::{FrameStageTimings, StageSummary};
+ pub use nvst_haptics::{NvstControllerRumble, NvstHaptics};
+diff --git a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst.rs b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst.rs
+index a221803..77315a4 100644
+--- a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst.rs
++++ b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst.rs
+@@ -4415,7 +4415,7 @@ impl NvstVideoReceiver {
+         if self.state != NvstReceiverState::Running {
+             return None;
+         }
+-        let assembled_at = self.config.feedback().last_assembled_frame_at();
++        let assembled_at = self.config.feedback.last_assembled_frame_at();
+         let epoch_at = self.frame_progress.first_authenticated_at;
+         let base = if !self.frame_progress.first_keyframe_assembled {
+             epoch_at?
+@@ -7554,6 +7554,7 @@ fn run_nvst_udp_receiver(
+     let mut receiver_reports_sent = 0_u64;
+     let stats_origin = Instant::now();
+     let mut last_stats_log = Instant::now();
++    let mut next_progress_check = last_stats_log;
+     let mut reported_port_unreachable = false;
+     loop {
+         loop {
+@@ -7783,7 +7784,13 @@ fn run_nvst_udp_receiver(
+         }
+         let packets_stalled = timeout.is_some();
+         forward_optional(&event_sender, timeout);
+-        if !packets_stalled
++        // This watchdog reads a mutex shared with telemetry. It need not acquire
++        // it for every packet. Keep the existing packet timeout check above.
++        let check_progress = now >= next_progress_check;
++        if check_progress {
++            next_progress_check = now + Duration::from_millis(5);
++        }
++        if !packets_stalled && check_progress
+             && let Some(event) = receiver.poll_frame_progress(
+                 now,
+                 NvstFrameProgressPolicy {
+diff --git a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst_udp_pump.rs b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst_udp_pump.rs
+index 4f947a3..c4b4541 100644
+--- a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst_udp_pump.rs
++++ b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst_udp_pump.rs
+@@ -12,6 +12,16 @@ use std::io;
+ use std::net::{SocketAddr, UdpSocket};
+ use std::time::Duration;
+ 
++/// Largest observed interval between video datagrams in the last ~8 seconds.
++/// This is measured in the socket thread, before processing, and is not round-trip latency.
++/// No sample is available before the second datagram or after the thread exits.
++pub fn recent_socket_gap_ms() -> Option<u32> {
++    #[cfg(feature = "udp-receive-thread")]
++    return pump::recent_gap();
++    #[cfg(not(feature = "udp-receive-thread"))]
++    return None;
++}
++
+ /// The video receive loop's datagram source.
+ pub(crate) struct VideoSocket<'a> {
+     #[cfg_attr(feature = "udp-receive-thread", allow(dead_code))]
+@@ -51,20 +61,132 @@ impl<'a> VideoSocket<'a> {
+ 
+ #[cfg(any(test, feature = "udp-receive-thread"))]
+ mod pump {
++    use std::cell::RefCell;
+     use std::io;
+     use std::net::{SocketAddr, UdpSocket};
+-    use std::sync::Arc;
++    use std::collections::VecDeque;
++    use std::sync::{Arc, Mutex, Weak};
+     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+     use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+     use std::thread::{self, JoinHandle};
+     use std::time::{Duration, Instant};
+ 
++    // Publish only a bucket's first packet interval and new peaks. Readers never
++    // reset this metric, unlike the independent interval counters in take_stats().
++    type History = Mutex<VecDeque<(Instant, u32)>>;
++    static ACTIVE: Mutex<Weak<History>> = Mutex::new(Weak::new());
++    const SECONDS: u64 = 8;
++
++    pub(super) fn recent_gap() -> Option<u32> {
++        let active = ACTIVE.lock().ok()?.upgrade()?;
++        peak_at(&active, Instant::now())
++    }
++
++    fn peak_at(history: &History, now: Instant) -> Option<u32> {
++        let samples = history.lock().ok()?;
++        samples.iter().filter(|(t, _)| now.duration_since(*t).as_secs() < SECONDS)
++            .map(|&(_, gap)| gap).max()
++    }
++
++    struct Gaps {
++        history: Arc<History>,
++        next: Instant,
++        next_peak_us: u64,
++    }
++
++    impl Gaps {
++        fn new() -> Self {
++            let history = Arc::new(Mutex::new(VecDeque::with_capacity(SECONDS as usize)));
++            Self { history, next: Instant::now(), next_peak_us: 0 }
++        }
++
++        fn observe(&mut self, now: Instant, gap_us: u64) {
++            let fresh = now >= self.next;
++            // Avoid 64-bit division on the 32-bit TV in the usual case.
++            if !fresh && gap_us < self.next_peak_us {
++                return;
++            }
++            let ms = (gap_us / 1000).min(u64::from(u32::MAX)) as u32;
++            self.next_peak_us = (u64::from(ms) + 1) * 1000;
++            if let Ok(mut history) = self.history.lock() {
++                if fresh {
++                    self.next = now + Duration::from_secs(1);
++                    if history.len() == SECONDS as usize {
++                        history.pop_front();
++                    }
++                    history.push_back((now, ms));
++                } else if let Some(last) = history.back_mut() {
++                    last.1 = ms;
++                }
++            }
++        }
++    }
++
+     /// About 12 MB of 1.5 KB datagrams: seconds of video at any bitrate the service sends.
+     const CAPACITY: usize = 8_192;
+ 
+     type Datagram = io::Result<(Vec<u8>, SocketAddr)>;
+ 
++    // Return small buffers in batches to amortize cross-thread synchronization. Avoid
++    // retaining large datagrams or growing the cache after bursts. The receive scratch
++    // buffer stays full-sized so even a fragmented UDP packet arrives intact.
++    const MTU: usize = 1500;
++    const BATCH: usize = 16;
++    const SPARES: usize = 8;
++    type Batch = [Vec<u8>; BATCH];
++    const EMPTY: Batch = [const { Vec::new() }; BATCH];
++
++    struct Recycle {
++        out: SyncSender<Batch>,
++        batch: Batch,
++        count: usize,
++    }
++
++    impl Recycle {
++        fn give(&mut self, data: Vec<u8>) {
++            if data.capacity() != MTU {
++                return;
++            }
++            self.batch[self.count] = data;
++            self.count += 1;
++            if self.count == BATCH {
++                self.count = 0;
++                let _ = self.out.try_send(std::mem::replace(&mut self.batch, EMPTY));
++            }
++        }
++    }
++
++    struct Buffers {
++        incoming: Receiver<Batch>,
++        batch: Batch,
++        left: usize,
++    }
++
++    impl Buffers {
++        fn copy(&mut self, bytes: &[u8]) -> Vec<u8> {
++            if bytes.len() > MTU {
++                return bytes.to_vec();
++            }
++            if self.left == 0 {
++                if let Ok(batch) = self.incoming.try_recv() {
++                    self.batch = batch;
++                    self.left = BATCH;
++                } else {
++                    let mut data = Vec::with_capacity(MTU);
++                    data.extend_from_slice(bytes);
++                    return data;
++                }
++            }
++            self.left -= 1;
++            let mut data = std::mem::take(&mut self.batch[self.left]);
++            data.clear();
++            data.extend_from_slice(bytes);
++            data
++        }
++    }
++
+     pub(super) struct UdpPump {
++        recycle: RefCell<Recycle>,
+         datagrams: Receiver<Datagram>,
+         poll: Duration,
+         stop: Arc<AtomicBool>,
+@@ -78,6 +200,9 @@ mod pump {
+         pub(super) fn spawn(socket: &UdpSocket, name: &str, poll: Duration) -> io::Result<Self> {
+             let socket = socket.try_clone()?;
+             let (sender, datagrams) = sync_channel(CAPACITY);
++            let (out, incoming) = sync_channel(SPARES);
++            let recycle = RefCell::new(Recycle { out, batch: EMPTY, count: 0 });
++            let buffers = Buffers { incoming, batch: EMPTY, left: 0 };
+             let stop = Arc::new(AtomicBool::new(false));
+             let dropped = Arc::new(AtomicU64::new(0));
+             let max_gap_us = Arc::new(AtomicU64::new(0));
+@@ -85,9 +210,9 @@ mod pump {
+                 let stop = Arc::clone(&stop);
+                 let dropped = Arc::clone(&dropped);
+                 let max_gap_us = Arc::clone(&max_gap_us);
+-                move || pump(&socket, &sender, &stop, &dropped, &max_gap_us)
++                move || pump(&socket, &sender, &stop, &dropped, &max_gap_us, buffers)
+             })?;
+-            Ok(Self { datagrams, poll, stop, dropped, max_gap_us, thread: Some(thread) })
++            Ok(Self { recycle, datagrams, poll, stop, dropped, max_gap_us, thread: Some(thread) })
+         }
+ 
+         /// `UdpSocket::recv_from` with the socket's own semantics: an idle `poll` interval is
+@@ -97,6 +222,7 @@ mod pump {
+                 Ok(Ok((datagram, source))) => {
+                     let length = datagram.len().min(buffer.len());
+                     buffer[..length].copy_from_slice(&datagram[..length]);
++                    self.recycle.borrow_mut().give(datagram);
+                     Ok((length, source))
+                 }
+                 Ok(Err(error)) => Err(error),
+@@ -134,9 +260,14 @@ mod pump {
+         stop: &AtomicBool,
+         dropped: &AtomicU64,
+         max_gap_us: &AtomicU64,
++        mut buffers: Buffers,
+     ) {
+         let mut buffer = vec![0_u8; 65_536];
+         let mut last_arrival: Option<Instant> = None;
++        let mut gaps = Gaps::new();
++        if let Ok(mut active) = ACTIVE.lock() {
++            *active = Arc::downgrade(&gaps.history);
++        }
+         while !stop.load(Ordering::Relaxed) {
+             let datagram = match socket.recv_from(&mut buffer) {
+                 Ok((length, source)) => {
+@@ -144,9 +275,10 @@ mod pump {
+                     if let Some(last) = last_arrival {
+                         let gap = u64::try_from((now - last).as_micros()).unwrap_or(u64::MAX);
+                         max_gap_us.fetch_max(gap, Ordering::Relaxed);
++                        gaps.observe(now, gap);
+                     }
+                     last_arrival = Some(now);
+-                    Ok((buffer[..length].to_vec(), source))
++                    Ok((buffers.copy(&buffer[..length]), source))
+                 }
+                 Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                     continue;
+@@ -193,6 +325,65 @@ mod pump {
+             assert_eq!(pump.take_max_gap(), Duration::ZERO);
+         }
+ 
++        #[test]
++        fn preserves_datagrams_across_reuse_and_oversize_fallback() {
++            let (receiver, sender) = pair();
++            let pump = UdpPump::spawn(&receiver, "sizes", Duration::from_millis(500)).unwrap();
++            let mut out = [0; 8192];
++            for i in 0..96 {
++                let length = [0, 7, 1500, 1501, 8192, 1][i % 6];
++                let data = vec![i as u8; length];
++                sender.send(&data).unwrap();
++                let (n, addr) = pump.recv_from(&mut out).unwrap();
++                assert_eq!(addr, sender.local_addr().unwrap());
++                assert_eq!(&out[..n], data.as_slice());
++            }
++            sender.send(&[42; 1501]).unwrap();
++            assert_eq!(pump.recv_from(&mut out[..8]).unwrap().0, 8);
++            assert_eq!(&out[..8], &[42; 8]);
++            assert_eq!(pump.dropped(), 0);
++        }
++
++        #[test]
++        fn max_size_and_recycling() {
++            let (out, incoming) = sync_channel(SPARES);
++            let mut give = Recycle { out, batch: EMPTY, count: 0 };
++            let mut buffers = Buffers { incoming, batch: EMPTY, left: 0 };
++            let large = vec![34; 65_507];
++            let data = buffers.copy(&large);
++            assert_eq!(data, large);
++            give.give(data);
++            assert_eq!(give.count, 0);
++            let mut last = std::ptr::null();
++            for _ in 0..BATCH {
++                let data = buffers.copy(&[1; 1000]);
++                last = data.as_ptr();
++                give.give(data);
++            }
++            let recycled = buffers.copy(&[2; MTU]);
++            assert_eq!(recycled.as_ptr(), last);
++            assert_eq!(recycled, &[2; MTU]);
++        }
++
++        #[test]
++        fn recent_gap_uses_socket_time_and_expires() {
++            let mut gaps = Gaps::new();
++            let start = Instant::now();
++            let at = |sec| start + Duration::from_secs(sec);
++            assert_eq!(peak_at(&gaps.history, start), None);
++            gaps.observe(start, 420);
++            assert_eq!(peak_at(&gaps.history, start), Some(0));
++            gaps.observe(start + Duration::from_millis(240), 235_600);
++            gaps.observe(start + Duration::from_millis(250), 10_000);
++            for s in 1..=7 {
++                gaps.observe(at(s), 1_000);
++            }
++            assert_eq!(peak_at(&gaps.history, at(7)), Some(235));
++            gaps.observe(at(8), 3_900);
++            assert_eq!(peak_at(&gaps.history, at(8)), Some(3));
++            assert_eq!(peak_at(&gaps.history, at(16)), None);
++        }
++
+         #[test]
+         fn idle_interval_reads_as_would_block_and_drop_stops_the_thread() {
+             let (receiver, _sender) = pair();
