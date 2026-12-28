@@ -108,6 +108,4 @@ done
 git diff --exit-code HEAD -- Cargo.lock vendor/OpenNOW/native/opennow-core/Cargo.lock \
     || fail "A Cargo lockfile changed. Refusing to publish this build."
 [[ -s "build/$package" ]] || fail "Missing expected package $package."
-mv -f "build/$package" "$root/build/$package"
-cd "$root"
-shasum -a 256 "build/$package"
+python3 -B "$root/scripts/package-icons.py" "$src" "$src/build/$package" "$root/build"

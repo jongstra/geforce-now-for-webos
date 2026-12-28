@@ -12,6 +12,7 @@ enum Step { case pair, review, done }
     @Published var details = ""
     @Published var stage = Step.pair
     @Published var opened = false
+    @Published var artwork = LauncherIcon(rawValue: UserDefaults.standard.string(forKey:"launcherIcon") ?? "") ?? .swirl
     @Published var hasOriginal = false
     @Published var removeOld = false
     @Published var renew = false
@@ -170,11 +171,15 @@ enum Step { case pair, review, done }
     func install(renewOnly: Bool = false) {
         guard !busy, stage == .review, let active = session else { return }
         expiry?.invalidate()
+        let artwork = self.artwork
         let enroll = renew || renewOnly, erase = removeOld && hasOriginal, scheduler = schedule
         status = renewOnly ? "Checking the session…" : "Sending GFN C9 Test to your TV…"
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                if !renewOnly { try active.install() }
+                if !renewOnly {
+                    try active.install(icon:artwork)
+                    UserDefaults.standard.set(artwork.rawValue, forKey:"launcherIcon")
+                }
                 var notice = ""
                 if enroll {
                     DispatchQueue.main.async { self.status = "Requesting renewal from LG…" }
@@ -245,18 +250,39 @@ struct SetupWindow: View {
             }
         }
     }
+    func iconPreview(_ choice: LauncherIcon, side: CGFloat) -> some View {
+        Image(nsImage: NSImage(named: choice.rawValue) ?? NSImage())
+            .resizable().interpolation(.high).frame(width:side,height:side)
+            .clipShape(RoundedRectangle(cornerRadius:side * 0.21,style:.continuous))
+    }
+    func iconButton(_ choice: LauncherIcon) -> some View {
+        let selected = model.artwork == choice
+        return Button {
+            model.artwork = choice
+        } label: {
+            HStack(spacing:11) {
+                iconPreview(choice,side:46)
+                Text(choice.title).fontWeight(.semibold)
+                Spacer()
+                Image(systemName:selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size:17))
+                    .foregroundStyle(selected ? Color(red:0.08,green:0.57,blue:0.36) : Color.secondary)
+            }.padding(9).padding(.trailing,3).contentShape(Rectangle())
+                .background(selected ? Color.green.opacity(0.08) : Color.secondary.opacity(0.04), in:RoundedRectangle(cornerRadius:12))
+                .overlay(RoundedRectangle(cornerRadius:12).stroke(selected ? Color.green : Color.secondary.opacity(0.26),lineWidth:selected ? 1.5 : 1))
+        }.buttonStyle(.plain).accessibilityLabel(choice.title)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 15) {
-                Image(systemName: model.stage == .done ? "checkmark.circle.fill" : "tv")
-                    .font(.system(size: 25, weight:.semibold)).foregroundStyle(Color(red:0.71,green:0.96,blue:0.43))
-                    .frame(width:55,height:55).background(Color(red:0.07,green:0.18,blue:0.16),in:RoundedRectangle(cornerRadius:13))
+                iconPreview(model.artwork, side:55).accessibilityHidden(true)
                 VStack(alignment:.leading,spacing:3) {
                     Text("GFN C9 TEST   /   WEBOS").font(.caption.weight(.bold)).tracking(1).foregroundStyle(.secondary)
                     Text(title).font(.system(size:23,weight:.bold))
                 }
             }
-            .padding(.bottom,24)
+            .padding(.bottom,20)
             if model.stage == .pair {
                 VStack(alignment:.leading,spacing:17) {
                     item("network","Use the same home network","Use the same router for this Mac and TV. Try 5 GHz Wi-Fi on the TV. HDMI can stay connected.")
@@ -280,22 +306,29 @@ struct SetupWindow: View {
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
                 }
             } else if model.stage == .review {
-                VStack(alignment:.leading,spacing:17) {
+                VStack(alignment:.leading,spacing:14) {
                     item("checkmark.circle","Connected to " + model.ip,model.details)
-                    item("shippingbox","GFN C9 Test  ·  1.4.4  ·  Unofficial","This app saves its sign-in on your TV. During play it requests Game mode and pauses Wi-Fi Direct discovery if available. It tries to restore both afterwards. Firmware stays unchanged.")
+                    VStack(alignment:.leading,spacing:8) {
+                        Text("TV Home icon").fontWeight(.semibold)
+                        HStack(spacing:12) {
+                            iconButton(.swirl)
+                            iconButton(.gfn)
+                        }
+                    }
+                    item("shippingbox","GFN C9 Test  ·  1.4.5  ·  Unofficial","Same player as 1.4.4. Sign-in is stored on the TV. Game mode and Wi-Fi Direct discovery may change during play. The app attempts to restore them on exit.")
                     if model.hasOriginal {
                         Toggle("Remove GFN webOS 0.2.0 after the new app opens",isOn:$model.removeOld)
                     }
                     Divider()
                     Toggle(model.managed ? "Refresh the weekly renewal setup" : "Renew Developer Mode weekly from this Mac",isOn:$model.renew)
                         .fontWeight(.semibold)
-                    Text("Saves the LG session in your login Keychain. A background helper checks daily and on login. It needs internet access and an active session. Turn it off here at any time.")
+                    Text("Stores the LG session in Keychain. A background helper checks daily and on login. This Mac needs internet access. You can turn renewal off here.")
                         .foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
                     Text("Pairing closes after 10 minutes.").font(.callout).foregroundStyle(.secondary)
                 }.disabled(model.busy)
             } else {
                 VStack(alignment:.leading,spacing:17) {
-                    item("person.crop.circle", model.opened ? "Sign in again on your TV" : "Open GFN C9 Test from TV Home","Use your phone and verify the NVIDIA sign-in page. Turn Key Server off and leave Dev Mode Status on.")
+                    item("person.crop.circle", model.opened ? "Check GFN C9 Test on your TV" : "Open GFN C9 Test from TV Home","If prompted, verify the NVIDIA sign-in page on your phone. Turn Key Server off and leave Dev Mode Status on.")
                     item("gamecontroller","Connect your Xbox controller","Open Controllers in the TV app. Hold Pair on the Xbox controller until the logo flashes rapidly, then select it on screen.")
                     item("play.rectangle","Start with Balanced  ·  1080p60","Press the red button on the remote during play. If the sound skips, check Peak packet gap and Wi-Fi Direct. Try Motion for faster play or Detail for a sharper picture if available.")
                     if !model.oldResult.isEmpty { Text(model.oldResult).foregroundStyle(.secondary) }

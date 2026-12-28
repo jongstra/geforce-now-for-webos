@@ -1,5 +1,8 @@
 import AppKit
 let folder = CommandLine.arguments[1]
+guard let art = NSImage(contentsOfFile: CommandLine.arguments[2]) else {
+    fatalError("Missing G launcher artwork")
+}
 try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories:true)
 for side in [16,32,128,256,512] {
     for scale in [1,2] {
@@ -19,21 +22,9 @@ for side in [16,32,128,256,512] {
         NSColor.black.setFill()
         tile.fill()
         NSGraphicsContext.restoreGraphicsState()
-        NSGradient(starting:NSColor(srgbRed:0.08,green:0.27,blue:0.22,alpha:1),ending:NSColor(srgbRed:0.035,green:0.105,blue:0.10,alpha:1))!.draw(in:tile,angle:-75)
-        NSColor(srgbRed:0.72,green:0.97,blue:0.43,alpha:1).set()
-        let box=NSBezierPath(roundedRect:NSRect(x:230,y:369,width:564,height:365),xRadius:61,yRadius:61)
-        box.lineWidth=44
-        box.stroke()
-        NSBezierPath(roundedRect:NSRect(x:370,y:255,width:284,height:43),xRadius:21,yRadius:21).fill()
-        let play=NSBezierPath()
-        play.move(to:NSPoint(x:462,y:630))
-        play.line(to:NSPoint(x:462,y:474))
-        play.line(to:NSPoint(x:600,y:552))
-        play.close()
-        play.lineJoinStyle = .round
-        play.lineWidth=18
-        play.fill()
-        play.stroke()
+        tile.addClip()
+        ctx.imageInterpolation = .high
+        art.draw(in:tile.bounds)
         NSGraphicsContext.restoreGraphicsState()
         let name=folder+"/icon_\(side)x\(side)"+(scale==1 ? "" : "@2x")+".png"
         try bitmap.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:name))

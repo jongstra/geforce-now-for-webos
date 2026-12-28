@@ -1,18 +1,31 @@
-# GeForce NOW for the LG C9
+<img src="tv/icons/swirl/130.png" alt="Green ribbon G" width="92" align="right">
 
-An experimental native webOS client for the 2019 LG OLED C9 and a Mac installer. The TV does the streaming. The Mac handles installation and optional Developer Mode renewal. Both devices can use Wi-Fi.
+# GFN C9 Test
 
-**Status** — The ARM package builds and the Mac installer has passed a simulated TV setup. Live gameplay on a C9 still needs verification. This community build is unaffiliated with LG and NVIDIA. It uses LG Developer Mode and leaves the TV firmware unchanged.
+An unofficial GeForce NOW client for the 2019 LG OLED C9. Games stream directly to the TV over Wi-Fi. An Apple silicon Mac handles installation and optional Developer Mode renewal.
+
+This community project is independent of NVIDIA and LG. It uses LG Developer Mode and leaves the TV firmware unchanged.
+
+**Test status** — A C9 running the 1.4.4 player showed 60 frames per second arriving and 60 displayed during a live 1080p60 H.265 session on Wi-Fi. This is one observation. Performance at higher resolutions and on other firmware needs more testing. The 1.4.5 artwork update and both installation paths were tested with a simulated TV.
 
 ## Build and install
 
 1. On an Apple silicon Mac with macOS 15 or later, install Node.js 22 or later with npm, then follow [the TV build instructions](docs/build-tv.md). This creates the IPK under `build/`.
 2. Run `./scripts/build-mac.sh` from the repository root. The script prepares an isolated copy of LG's CLI, packages the IPK and signs the app locally. Keep Node.js installed. For a local test, run `./Tests/test.sh` after building. The tests use loopback ports 9991 and 9922 and simulated credentials, Keychain and launch services.
 3. On the TV, open [LG Developer Mode](https://webostv.developer.lge.com/develop/getting-started/developer-mode-app), sign in, enable Dev Mode Status and restart if prompted. Turn on Key Server. Leave your TV and Mac on the same trusted home network.
-4. Open `build/GFN C9 Installer.app`. Allow local network access. Enter the private IPv4 address and six-character passphrase from the TV, then click **Connect**. Confirm that the reported model and software look right. Choose **Install and open**. You can turn Key Server off after installation.
+4. Open `build/GFN C9 Installer.app`. Allow local network access. Enter the private IPv4 address and six-character passphrase from the TV, then click **Connect**. Confirm that the reported model and software look right. Choose your TV Home icon and select **Install and open**. You can turn Key Server off after installation.
 5. On the TV, sign in again using the NVIDIA login page. Check its domain before entering credentials. In **Controllers**, put your Xbox Bluetooth controller in pairing mode and select it. You may need to pair again after a cold start.
 
-If you already use a webOS installer, you can install `build/local.gfn.c9test_1.4.4_arm.ipk` directly. The TV title is **GFN C9 Test**. The build has a separate ID and data directory. Where detected, the installer offers to remove only `io.github.gfnwebos` version 0.2.0 after the TV accepts the launch request. Sign out of any old account first. Uninstalling an app can leave data outside its installation directory.
+### Pick a Home icon
+
+| | TV Home icon | Package for manual installation |
+| --- | --- | --- |
+| ![Green G](tv/icons/swirl/80.png) | Green G (default) | `build/local.gfn.c9test_1.4.5_arm.ipk` |
+| ![Round GFN](tv/icons/gfn/80.png) | Round GFN | `build/gfn/local.gfn.c9test_1.4.5_arm.ipk` |
+
+Both variants use the ID `local.gfn.c9test`. Install one. Close any running game before updating. You can update directly over 1.4.4. To change the artwork later, run the installer again and select the other design. The package version is 1.4.5 and the unchanged player still reports 1.4.4. The installer remembers the last successful selection on this Mac.
+
+The original **GFN webOS (dev)** installation has its own ID and data directory. Where detected, the installer offers to remove only `io.github.gfnwebos` version 0.2.0 after the TV accepts the launch request. Sign out of any old account first. Uninstalling an app can leave data outside its installation directory.
 
 ## Play over Wi-Fi
 
@@ -31,7 +44,7 @@ Go to **Settings → Picture → C9 preset**. Changes apply when starting a new 
 
 ## What changes
 
-This repository applies [a source patch](tv/c9.patch) to [Maurxp/GFNwebOS v1.4.3](https://github.com/Maurxp/GFNwebOS/tree/v1.4.3), which builds on [duffpl/gfn-webos](https://github.com/duffpl/gfn-webos) and OpenNOW. Version 1.4.4 identifies this local experiment. It does not indicate an upstream release.
+The C9 changes were made on December 28–29, 2026. This repository applies [a source patch](tv/c9.patch) to [Maurxp/GFNwebOS v1.4.3](https://github.com/Maurxp/GFNwebOS/tree/v1.4.3), which builds on [duffpl/gfn-webos](https://github.com/duffpl/gfn-webos) and OpenNOW. The version numbers 1.4.4 and 1.4.5 identify this project’s builds.
 
 - The upstream player already uses hardware decoding, even video timestamps, prompt controller input, and attempts to pause Wi-Fi Direct discovery and switch to Game mode. It tries to restore those settings on normal exit. Firmware support varies. If interrupted, check the TV's picture mode and Screen Share settings.
 - This build reports discovery status, receive gaps, queue delays and audio underruns. It measures Starfish presentation at callback time, so callback processing delays no longer inflate that estimate.
@@ -50,6 +63,8 @@ The helper uses LG's online endpoint with the session token, following the [webO
 - Reopen the installer for **Renew now** or **Turn off renewal**. Turn it off before deleting the installer. This removes its Keychain entry, helper and schedule. The files are under `~/Library/Application Support/GFNWebOSCompanion/` and `~/Library/LaunchAgents/local.gfnweboscompanion.renewal.plist`.
 - Never post credentials, pairing details, personal logs or unredacted photos in an issue.
 
-## Licensing
+## Credits and licensing
+
+GeForce NOW is a trademark of NVIDIA. The Green G and Round GFN launcher illustrations were generated for this community project and are included under the [MIT license](LICENSE). They are independent artwork. See [NVIDIA’s brand guidelines](https://www.nvidia.com/en-us/about-nvidia/legal-info/logo-brand-usage/).
 
 The original Mac helper, scripts, tests and documentation are [MIT licensed](LICENSE), except for the [LG CLI material](scripts/tools/NOTICE.md). The TV patch and resulting client follow the upstream [GPL-3.0-or-later license](tv/COPYING). Modified files under the vendored OpenNOW directory also retain [OpenNOW's MIT notice](tv/OpenNOW-LICENSE). Upstream third-party licenses are bundled in the TV package.

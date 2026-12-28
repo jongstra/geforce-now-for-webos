@@ -23,12 +23,18 @@ func digest(_ url: URL) throws -> String {
     return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
+enum LauncherIcon: String, CaseIterable, Sendable {
+    case swirl, gfn
+    var title: String { self == .swirl ? "Green G" : "Round GFN" }
+    var digest: String { self == .swirl ? BuildInfo.tvDigest : BuildInfo.gfnDigest }
+    var directory: String { self == .swirl ? "" : "gfn/" }
+}
+
 final class TVSession: Sendable {
     let base: URL
     let resources: URL
     let appID = "local.gfn.c9test"
-    let filename = "local.gfn.c9test_1.4.4_arm.ipk"
-    let shaIPK = BuildInfo.tvDigest
+    let filename = "local.gfn.c9test_1.4.5_arm.ipk"
     let shaTools = BuildInfo.toolsDigest
     let node = [BuildInfo.node, "/opt/homebrew/bin/node", "/usr/local/bin/node"]
         .first { FileManager.default.isExecutableFile(atPath:$0) } ?? BuildInfo.node
@@ -95,11 +101,16 @@ final class TVSession: Sendable {
             throw SetupFailure("The local Node.js installation was not found. Install Node.js and rebuild the app.")
         }
         let tools = resources.appendingPathComponent("webOS-tools.tar.gz")
-        let ipk = resources.appendingPathComponent(filename)
-        guard try digest(tools) == shaTools, try digest(ipk) == shaIPK else {
-            throw SetupFailure("The installer files did not pass the integrity check. Stop and use an intact copy.")
+        let failure = SetupFailure("The installer files did not pass the integrity check. Stop and use an intact copy.")
+        guard try digest(tools) == shaTools else { throw failure }
+        for icon in LauncherIcon.allCases {
+            let path = icon.directory + filename
+            let ipk = resources.appendingPathComponent(path)
+            guard try digest(ipk) == icon.digest else { throw failure }
+            let target = base.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at:target.deletingLastPathComponent(), withIntermediateDirectories:true)
+            try FileManager.default.copyItem(at:ipk, to:target)
         }
-        try FileManager.default.copyItem(at: ipk, to: base.appendingPathComponent(filename))
         _ = try run("/usr/bin/tar", ["-xzf",tools.path], timeout: 40, error: "Could not unpack the LG tools on this Mac.")
         let version = try cli("install",["--version"],error: "Could not start LG’s webOS tools.")
         guard version.contains("3.2.6") else { throw SetupFailure("Unexpected LG tools version.") }
@@ -161,9 +172,9 @@ final class TVSession: Sendable {
         let output = try? cli("install",["-d","lgc9","-r","io.github.gfnwebos"],timeout:30,error:"Could not remove the earlier app.")
         return output?.contains("Removed package io.github.gfnwebos") == true
     }
-    func install() throws {
-        let package = base.appendingPathComponent(filename)
-        guard try digest(package) == shaIPK else { throw SetupFailure("The TV package failed its integrity check. Installation stopped.") }
+    func install(icon: LauncherIcon = .swirl) throws {
+        let package = base.appendingPathComponent(icon.directory + filename)
+        guard try digest(package) == icon.digest else { throw SetupFailure("The TV package failed its integrity check. Installation stopped.") }
         let err = "Installation was not confirmed. Check TV Home for GFN C9 Test before retrying. Make sure Developer Mode has time left and the TV has free space."
         let out = try cli("install", ["-d","lgc9",package.path], timeout: 150, error: err)
         guard out.contains("Success") else { throw SetupFailure(err) }

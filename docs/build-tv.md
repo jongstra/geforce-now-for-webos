@@ -1,6 +1,9 @@
 # Build GFN C9 Test on an Apple silicon Mac
 
-This builds the unofficial TV client as `build/local.gfn.c9test_1.4.4_arm.ipk`.
+This builds `build/local.gfn.c9test_1.4.5_arm.ipk` (Green G) and
+`build/gfn/local.gfn.c9test_1.4.5_arm.ipk` (Round GFN). Keep both in place
+to build the Mac installer. The player binary in both packages is version 1.4.4.
+The packaging step adds the new artwork and updates the package metadata.
 It has its own app ID, so the upstream client can stay installed. Building requires
 no TV, LG account, pairing key or NVIDIA credentials.
 
@@ -8,7 +11,7 @@ no TV, LG account, pairing key or NVIDIA credentials.
 
 Use a native arm64 shell. Install Apple's Command Line Tools with
 `xcode-select --install` if needed. Install [rustup](https://rustup.rs/),
-CMake and Python 3. If you already use Homebrew, `brew install cmake python`
+CMake and Python 3.9 or later. If you already use Homebrew, `brew install cmake python`
 provides the last two. Then install the pinned Rust compiler and library sources.
 
 ```sh
@@ -33,7 +36,7 @@ against commit `4d1bc2f1867cb258a0b4cb475185c95cb945ecf9` before checkout.
 It applies [the C9 changes](../tv/c9.patch) in a temporary directory under
 `build/tv/` and uses the upstream locked dependencies and ARM compiler flags.
 It remaps local source paths, runs the upstream packaging check for incompatible
-ARM instructions, and prints the final package checksum. Only the SDK is cached
+ARM instructions, and prints both package checksums. Only the SDK is cached
 under `build/tv/`. The checkout and intermediate binaries are temporary.
 
 The source revision, Rust toolchain, SDK archive and dependency lockfiles are
