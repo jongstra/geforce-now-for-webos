@@ -131,17 +131,22 @@ private func exercise(_ resources: URL, _ root: URL) throws {
     try require(session.removeOriginal(), "Removal of 0.2.0")
     try require(!session.originalInstalled() && !session.removeOriginal(), "Original should be absent")
     try require(session.launch(), "New package removed with old one")
-    let alternate = session.base.appendingPathComponent("gfn/" + session.filename)
-    let variant = try Data(contentsOf:alternate)
-    try original.write(to:alternate)
-    try expectFailure("Swapped icon package") { try session.install(icon:.gfn) }
-    try variant.write(to:alternate)
-    try session.install(icon:.gfn)
-    try require(session.launch(), "Alternative artwork launch")
+    let choices = LauncherIcon.allCases
+    try require(choices.first == .eclipse && choices.count == 6, "Expected Eclipse first and five alternatives")
+    for icon in choices.dropFirst() {
+        let alternate = session.base.appendingPathComponent(icon.directory + session.filename)
+        let variant = try Data(contentsOf:alternate)
+        try original.write(to:alternate)
+        try expectFailure("Swapped icon package") { try session.install(icon:icon) }
+        try variant.write(to:alternate)
+        try session.install(icon:icon)
+        try require(session.launch(), "Alternative artwork launch for \(icon.title)")
+    }
     let log = try String(contentsOf:root.appendingPathComponent("fixture.log"),encoding:.utf8)
-    try require(log.contains("SHA-256 " + BuildInfo.tvDigest), "Upload integrity")
-    try require(log.contains("SHA-256 " + BuildInfo.gfnDigest), "Alternate artwork upload")
-    try require(log.components(separatedBy:"Simulated install").count == 3, "Unexpected install count")
+    for icon in choices {
+        try require(log.contains("SHA-256 " + icon.digest), "Upload integrity for \(icon.title)")
+    }
+    try require(log.components(separatedBy:"Simulated install").count == choices.count + 1, "Unexpected install count")
     session.clear()
     try require(!fm.fileExists(atPath:session.base.path), "Pairing data left on disk")
 }

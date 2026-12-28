@@ -24,17 +24,26 @@ func digest(_ url: URL) throws -> String {
 }
 
 enum LauncherIcon: String, CaseIterable, Sendable {
-    case swirl, gfn
-    var title: String { self == .swirl ? "Green G" : "Round GFN" }
-    var digest: String { self == .swirl ? BuildInfo.tvDigest : BuildInfo.gfnDigest }
-    var directory: String { self == .swirl ? "" : "gfn/" }
+    case eclipse, swirl, sunset, orbit, fold, racing
+    var title: String {
+        switch self {
+        case .eclipse: return "Eclipse"
+        case .swirl: return "Green G"
+        case .sunset: return "Sunset"
+        case .orbit: return "Orbit"
+        case .fold: return "Folded G"
+        case .racing: return "Racing"
+        }
+    }
+    var digest: String { BuildInfo.iconDigests[self] ?? "" }
+    var directory: String { self == .eclipse ? "" : rawValue + "/" }
 }
 
 final class TVSession: Sendable {
     let base: URL
     let resources: URL
     let appID = "local.gfn.c9test"
-    let filename = "local.gfn.c9test_1.4.5_arm.ipk"
+    let filename = "local.gfn.c9test_1.4.6_arm.ipk"
     let shaTools = BuildInfo.toolsDigest
     let node = [BuildInfo.node, "/opt/homebrew/bin/node", "/usr/local/bin/node"]
         .first { FileManager.default.isExecutableFile(atPath:$0) } ?? BuildInfo.node
@@ -172,7 +181,7 @@ final class TVSession: Sendable {
         let output = try? cli("install",["-d","lgc9","-r","io.github.gfnwebos"],timeout:30,error:"Could not remove the earlier app.")
         return output?.contains("Removed package io.github.gfnwebos") == true
     }
-    func install(icon: LauncherIcon = .swirl) throws {
+    func install(icon: LauncherIcon = .eclipse) throws {
         let package = base.appendingPathComponent(icon.directory + filename)
         guard try digest(package) == icon.digest else { throw SetupFailure("The TV package failed its integrity check. Installation stopped.") }
         let err = "Installation was not confirmed. Check TV Home for GFN C9 Test before retrying. Make sure Developer Mode has time left and the TV has free space."

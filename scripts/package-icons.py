@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the two launcher variants using exactly the tested player binaries."""
+"""Build all launcher variants using exactly the tested player binaries."""
 import hashlib
 import importlib.util
 import io
@@ -12,10 +12,13 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = "local.gfn.c9test"
-VERSION = "1.4.5"
+VERSION = "1.4.6"
 DIR = f"usr/palm/applications/{APP}"
 PKG = f"usr/palm/packages/{APP}/packageinfo.json"
-COLORS = {"swirl": "#01140F", "gfn": "#001411"}
+COLORS = {
+    "eclipse": "#000000", "swirl": "#01140F", "sunset": "#270126",
+    "orbit": "#000000", "fold": "#00012D", "racing": "#111317",
+}
 
 
 def contents(ipk, member):
@@ -42,7 +45,7 @@ def build(source_root, ipk, out):
         if keep[f"{DIR}/{executable}"][1] != 0o755:
             raise ValueError("Missing TV executable")
     for style, color in COLORS.items():
-        dest = out if style == "swirl" else out / style
+        dest = out if style == "eclipse" else out / style
         dest.mkdir(parents=True, exist_ok=True)
         files = keep.copy()
         metadata = dict(info, version=VERSION, iconColor=color)

@@ -1,7 +1,7 @@
 import AppKit
 let folder = CommandLine.arguments[1]
 guard let art = NSImage(contentsOfFile: CommandLine.arguments[2]) else {
-    fatalError("Missing G launcher artwork")
+    fatalError("Missing launcher artwork")
 }
 try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories:true)
 for side in [16,32,128,256,512] {

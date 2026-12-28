@@ -1,11 +1,11 @@
 # Build GFN C9 Test on an Apple silicon Mac
 
-This builds `build/local.gfn.c9test_1.4.5_arm.ipk` (Green G) and
-`build/gfn/local.gfn.c9test_1.4.5_arm.ipk` (Round GFN). Keep both in place
-to build the Mac installer. The player binary in both packages is version 1.4.4.
-The packaging step adds the new artwork and updates the package metadata.
-It has its own app ID, so the upstream client can stay installed. Building requires
-no TV, LG account, pairing key or NVIDIA credentials.
+The default package is `build/local.gfn.c9test_1.4.6_arm.ipk` (Eclipse).
+The [other five icons](../README.md#pick-a-home-icon) have separate packages in
+subdirectories of `build/`. Keep all six in place to build the Mac installer.
+The packaging step adds the artwork and updates the metadata around the same
+1.4.4 player. All six packages share the C9 app ID, so the upstream client can
+stay installed alongside it. You can build without a TV or account credentials.
 
 ## Set up the Mac
 
@@ -36,8 +36,13 @@ against commit `4d1bc2f1867cb258a0b4cb475185c95cb945ecf9` before checkout.
 It applies [the C9 changes](../tv/c9.patch) in a temporary directory under
 `build/tv/` and uses the upstream locked dependencies and ARM compiler flags.
 It remaps local source paths, runs the upstream packaging check for incompatible
-ARM instructions, and prints both package checksums. Only the SDK is cached
+ARM instructions, and prints all six package checksums. Only the SDK is cached
 under `build/tv/`. The checkout and intermediate binaries are temporary.
+
+Run `python3 Tests/check-icons.py` to verify the launcher images, metadata,
+file permissions, license files and matching executables across all six packages.
+If you have the original 1.4.4 IPK from the same build, you can pass its path as
+an argument to compare the player binaries against it.
 
 The source revision, Rust toolchain, SDK archive and dependency lockfiles are
 pinned. Different host tools can still produce different package checksums.

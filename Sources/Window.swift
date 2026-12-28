@@ -12,7 +12,7 @@ enum Step { case pair, review, done }
     @Published var details = ""
     @Published var stage = Step.pair
     @Published var opened = false
-    @Published var artwork = LauncherIcon(rawValue: UserDefaults.standard.string(forKey:"launcherIcon") ?? "") ?? .swirl
+    @Published var artwork = LauncherIcon(rawValue: UserDefaults.standard.string(forKey:"launcherIconV2") ?? "") ?? .eclipse
     @Published var hasOriginal = false
     @Published var removeOld = false
     @Published var renew = false
@@ -178,7 +178,7 @@ enum Step { case pair, review, done }
             do {
                 if !renewOnly {
                     try active.install(icon:artwork)
-                    UserDefaults.standard.set(artwork.rawValue, forKey:"launcherIcon")
+                    UserDefaults.standard.set(artwork.rawValue, forKey:"launcherIconV2")
                 }
                 var notice = ""
                 if enroll {
@@ -260,16 +260,22 @@ struct SetupWindow: View {
         return Button {
             model.artwork = choice
         } label: {
-            HStack(spacing:11) {
-                iconPreview(choice,side:46)
-                Text(choice.title).fontWeight(.semibold)
-                Spacer()
-                Image(systemName:selected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size:17))
-                    .foregroundStyle(selected ? Color(red:0.08,green:0.57,blue:0.36) : Color.secondary)
-            }.padding(9).padding(.trailing,3).contentShape(Rectangle())
-                .background(selected ? Color.green.opacity(0.08) : Color.secondary.opacity(0.04), in:RoundedRectangle(cornerRadius:12))
-                .overlay(RoundedRectangle(cornerRadius:12).stroke(selected ? Color.green : Color.secondary.opacity(0.26),lineWidth:selected ? 1.5 : 1))
+            VStack(spacing:6) {
+                iconPreview(choice,side:54)
+                    .overlay(alignment:.bottomTrailing) {
+                        if selected {
+                            Image(systemName:"checkmark.circle.fill")
+                                .font(.system(size:16,weight:.bold))
+                                .foregroundStyle(.white, Color(red:0.06,green:0.45,blue:0.33))
+                                .background(.white,in:Circle())
+                                .offset(x:4,y:3)
+                        }
+                    }
+                Text(choice.title).font(.system(size:12,weight:.semibold)).lineLimit(1)
+            }
+            .frame(maxWidth:.infinity).padding(.vertical,8).contentShape(Rectangle())
+            .background(selected ? Color.green.opacity(0.09) : Color.secondary.opacity(0.04), in:RoundedRectangle(cornerRadius:12))
+            .overlay(RoundedRectangle(cornerRadius:12).stroke(selected ? Color.green : Color.secondary.opacity(0.26),lineWidth:selected ? 1.5 : 1))
         }.buttonStyle(.plain).accessibilityLabel(choice.title)
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -310,12 +316,13 @@ struct SetupWindow: View {
                     item("checkmark.circle","Connected to " + model.ip,model.details)
                     VStack(alignment:.leading,spacing:8) {
                         Text("TV Home icon").fontWeight(.semibold)
-                        HStack(spacing:12) {
-                            iconButton(.swirl)
-                            iconButton(.gfn)
+                        HStack(spacing:8) {
+                            ForEach(LauncherIcon.allCases, id: \.self) { choice in
+                                iconButton(choice)
+                            }
                         }
                     }
-                    item("shippingbox","GFN C9 Test  ·  1.4.5  ·  Unofficial","Same player as 1.4.4. Sign-in is stored on the TV. Game mode and Wi-Fi Direct discovery may change during play. The app attempts to restore them on exit.")
+                    item("shippingbox","GFN C9 Test  ·  1.4.6  ·  Unofficial","Same player as 1.4.4. Sign-in is stored on the TV. Game mode and Wi-Fi Direct discovery may change during play. The app attempts to restore them on exit.")
                     if model.hasOriginal {
                         Toggle("Remove GFN webOS 0.2.0 after the new app opens",isOn:$model.removeOld)
                     }
@@ -375,7 +382,7 @@ struct SetupWindow: View {
             }.controlSize(.large).frame(height:36).padding(.top,16)
         }
         .padding(.horizontal,30).padding(.top,20).padding(.bottom,21)
-        .frame(width:552,height:588,alignment:.topLeading)
+        .frame(width:552,height:620,alignment:.topLeading)
         .onAppear { model.start() }
         .interactiveDismissDisabled(model.busy)
         .onChange(of:model.busy) { _, value in
