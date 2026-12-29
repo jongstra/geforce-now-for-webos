@@ -44,7 +44,7 @@ final class TVSession: Sendable {
     let base: URL
     let resources: URL
     let appID = "local.gfn.c9test"
-    let filename = "local.gfn.c9test_1.4.7_arm.ipk"
+    let filename = "local.gfn.c9test_1.4.8_arm.ipk"
     let shaTools = BuildInfo.toolsDigest
     let node = [BuildInfo.node, "/opt/homebrew/bin/node", "/usr/local/bin/node"]
         .first { FileManager.default.isExecutableFile(atPath:$0) } ?? BuildInfo.node

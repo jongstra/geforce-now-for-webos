@@ -82,10 +82,10 @@ index 3547a45..a66230d 100644
      }
 diff --git a/crates/gfn-app/src/renewal.rs b/crates/gfn-app/src/renewal.rs
 new file mode 100644
-index 0000000..542e491
+index 0000000..16e3cc1
 --- /dev/null
 +++ b/crates/gfn-app/src/renewal.rs
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,356 @@
 +//! Copyright (c) 2026 Thomas Jongstra. GPL-3.0-or-later.
 +//! Optional, TV-wide Developer Mode renewal. Only runs at a cold start or explicit opt-in.
 +//! No saved session credential, background timer, network polling or stream-thread work.
@@ -97,68 +97,35 @@ index 0000000..542e491
 +use std::time::{Duration, SystemTime, UNIX_EPOCH};
 +
 +const WEEK: u64 = 7 * 86400;
-+const RETRY: u64 = 3600;
 +const MAX_SESSION: u64 = 1000 * 3600;
 +const TOKEN: &str = "/var/luna/preferences/devmode_enabled";
 +
 +#[derive(Clone, Copy, PartialEq, Debug)]
-+enum ResultCode {
-+    Verified, Requested, Failed, Unverified, Storage, Busy, New,
-+}
-+
-+#[derive(Clone, Copy)]
-+pub struct Status {
-+    code: ResultCode,
-+    at: u64,
-+    remaining: u64,
++pub enum Status {
++    New, Busy, Storage, Requested, Failed, Unverified,
++    Measured { before: u64, after: u64 },
 +}
 +
 +fn now() -> u64 {
 +    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 +}
 +
-+impl Status {
-+    fn new(code: ResultCode) -> Self {
-+        Self { code, at: now(), remaining: 0 }
++// Persist only the foreground fallback. A previous read or a failed network
++// request must never suppress silent renewal on the next launch.
++fn recent_fallback(path: &Path, time: u64) -> Option<Status> {
++    let data: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
++    let at = data["at"].as_u64()?;
++    if time < at || time - at >= WEEK { return None; }
++    match data["status"].as_str()? {
++        "requested" => Some(Status::Requested), // includes 1.4.7
++        "pending" => Some(Status::Unverified), // may have been suspended by LG
++        "open_failed" => Some(Status::Failed),
++        _ => None,
 +    }
++}
 +
-+    fn due(self, time: u64) -> bool {
-+        let delay = match self.code {
-+            ResultCode::Verified => WEEK.saturating_sub(MAX_SESSION.saturating_sub(self.remaining)).max(RETRY),
-+            ResultCode::Requested => WEEK,
-+            ResultCode::Failed | ResultCode::Unverified | ResultCode::Busy => RETRY,
-+            _ => return true,
-+        };
-+        // Clock corrected after boot, or the stored value is from an old firmware.
-+        time < self.at || time - self.at >= delay
-+    }
-+
-+    fn load(path: &Path) -> Self {
-+        let missing = Self::new(ResultCode::New);
-+        let Ok(raw) = std::fs::read(path) else { return missing };
-+        let Ok(data) = serde_json::from_slice::<Value>(&raw) else { return missing };
-+        let Some(at) = data["at"].as_u64() else { return missing };
-+        let remaining = data["seconds"].as_u64().unwrap_or(0);
-+        let code = match data["status"].as_str() {
-+            Some("verified") if remaining <= MAX_SESSION && remaining > 0 => ResultCode::Verified,
-+            Some("requested") => ResultCode::Requested,
-+            Some("unverified") => ResultCode::Unverified,
-+            Some("failed" | "pending") => ResultCode::Failed,
-+            _ => return missing,
-+        };
-+        Self { code, at, remaining }
-+    }
-+
-+    fn save(self, path: &Path) -> std::io::Result<()> {
-+        let code = match self.code {
-+            ResultCode::Verified => "verified",
-+            ResultCode::Requested => "requested",
-+            ResultCode::Unverified => "unverified",
-+            ResultCode::Busy => "pending",
-+            _ => "failed",
-+        };
-+        write(path, json!({"status":code,"at":self.at,"seconds":self.remaining}).to_string().as_bytes())
-+    }
++fn save_fallback(path: &Path, time: u64, status: &str) -> std::io::Result<()> {
++    write(path, json!({"status":status, "at":time}).to_string().as_bytes())
 +}
 +
 +fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -184,67 +151,74 @@ index 0000000..542e491
 +        let flag = settings.with_file_name("renew-on-launch");
 +        let state = settings.with_file_name("developer-renewal.json");
 +        let enabled = std::fs::read(&flag).is_ok_and(|s| s == b"1");
-+        Self { flag, status: Status::load(&state), state, enabled, active: false }
++        Self { flag, status: Status::New, state, enabled, active: false }
 +    }
 +
 +    pub fn launch(&mut self, updates: &Updates) {
-+        self.active = crate::TV;
-+        if self.enabled && self.active && self.status.due(now()) {
++        if self.active || !crate::TV { return; }
++        self.active = true;
++        if self.enabled {
 +            self.start(updates);
 +        }
 +    }
 +
 +    pub fn change(&mut self, forward: bool, wrap: bool, updates: &Updates) {
 +        // Never start concurrent requests or imply that an in-flight call can be recalled.
-+        if !self.active || self.status.code == ResultCode::Busy { return; }
++        if !self.active || self.status == Status::Busy { return; }
 +        let enabled = if wrap { !self.enabled } else { forward };
 +        if enabled == self.enabled { return; }
 +        if write(&self.flag, if enabled { b"1" } else { b"0" }).is_err() {
-+            self.status = Status::new(ResultCode::Storage);
++            self.status = Status::Storage;
 +            return;
 +        }
 +        self.enabled = enabled;
-+        if enabled {
-+            self.status = Status::load(&self.state);
-+            if self.status.due(now()) { self.start(updates); }
-+        }
++        if enabled { self.start(updates); }
 +    }
 +
 +    fn start(&mut self, updates: &Updates) {
 +        let path = self.state.clone();
 +        let updates = updates.clone();
-+        self.status = Status::new(ResultCode::Busy);
++        self.status = Status::Busy;
 +        if std::thread::Builder::new().name("developer-mode".into()).spawn(move || {
 +            let status = run(&path);
 +            let _ = updates.send(Update::Renewal(status));
 +        }).is_err() {
-+            self.status = Status::new(ResultCode::Failed);
++            self.status = Status::Failed;
 +        }
 +    }
 +
 +    pub fn finished(&mut self, status: Status) { self.status = status; }
 +
 +    pub fn label(&self) -> String {
-+        if self.status.code == ResultCode::Storage {
++        if self.status == Status::Storage {
 +            return tr!("Could not save setting", "No se pudo guardar").into();
 +        }
 +        if !self.enabled { return tr!("Off", "Desactivado").into(); }
-+        match self.status.code {
-+            ResultCode::Verified => {
-+                let hours = self.status.remaining.saturating_sub(now().saturating_sub(self.status.at)) / 3600;
-+                trf!("On · about {hours} h left", "Activo · quedan unas {hours} h")
-+            }
-+            ResultCode::Requested => tr!("On · check LG timer", "Activo · revisa el tiempo en LG").into(),
-+            ResultCode::Failed => tr!("Failed · use Extend", "Error · usa Extender").into(),
-+            ResultCode::Unverified => tr!("Unconfirmed · check LG", "Sin confirmar · revisa LG").into(),
-+            ResultCode::Busy => tr!("Checking…", "Comprobando…").into(),
++        match self.status {
++            Status::Measured { before, after } if after > before && after >= MAX_SESSION - 60 =>
++                tr!("On · renewed", "Activo · renovado").into(),
++            Status::Measured { before, after } if before >= MAX_SESSION - 60 && after >= MAX_SESSION - 60 =>
++                tr!("On · already near full", "Activo · casi al máximo").into(),
++            Status::Requested => tr!("On · check LG timer", "Activo · revisa el tiempo en LG").into(),
++            Status::Failed => tr!("Failed · use Extend", "Error · usa Extender").into(),
++            Status::Unverified | Status::Measured { .. } =>
++                tr!("Unconfirmed · check LG", "Sin confirmar · revisa LG").into(),
++            Status::Busy => tr!("Checking…", "Comprobando…").into(),
 +            _ => tr!("On", "Activado").into(),
 +        }
++    }
++
++    pub fn readings(&self) -> Option<String> {
++        if !self.enabled { return None; }
++        let Status::Measured { before, after } = self.status else { return None };
++        let clock = |s: u64| format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60);
++        let (a, b) = (clock(before), clock(after));
++        Some(trf!("LG timer at last check    {a}  →  {b}", "Tiempo de LG en la última comprobación    {a}  →  {b}"))
 +    }
 +}
 +
 +fn run(path: &Path) -> Status {
-+    attempt(path, Path::new(TOKEN), online, |params| {
++    attempt(path, Path::new(TOKEN), now(), online, |params| {
 +        gfn_luna::request("luna://com.webos.applicationManager/launch",
 +            &params, Duration::from_secs(4)).is_ok()
 +    })
@@ -253,22 +227,22 @@ index 0000000..542e491
 +fn attempt(
 +    path: &Path,
 +    token_path: &Path,
++    time: u64,
 +    reset: impl FnOnce(&str) -> Status,
 +    launch: impl FnOnce(Value) -> bool,
 +) -> Status {
-+    use ResultCode::*;
-+    // Record a short cooldown before leaving the foreground, even if webOS suspends us.
-+    if Status::new(Busy).save(path).is_err() { return Status::new(Storage); }
-+    let status = if let Some(token) = session(token_path) {
-+        reset(&token)
-+    } else {
-+        // If webOS withholds the session, let LG handle its own credentials.
-+        // Launch confirmation is not proof of an extension.
-+        let opened = launch(json!({"id":"com.palmdts.devmode","params":{"extend":true}}));
-+        Status::new(if opened { Requested } else { Failed })
-+    };
-+    if status.save(path).is_err() { return Status::new(Storage); }
-+    status
++    // Check access first, even if a recent start needed the foreground app.
++    if let Some(token) = session(token_path) {
++        return reset(&token);
++    }
++    if let Some(status) = recent_fallback(path, time) { return status; }
++    // Reserve the week before handing focus to LG, which can suspend GFN.
++    if save_fallback(path, time, "pending").is_err() { return Status::Storage; }
++    let opened = launch(json!({"id":"com.palmdts.devmode","params":{"extend":true}}));
++    let (record, result) = if opened { ("requested", Status::Requested) }
++                           else { ("open_failed", Status::Failed) };
++    if save_fallback(path, time, record).is_err() { return Status::Storage; }
++    result
 +}
 +
 +fn online(token: &str) -> Status {
@@ -281,7 +255,7 @@ index 0000000..542e491
 +        let mut response = agent.get(&url).header("Cache-Control", "no-store").call().ok()?;
 +        if !response.status().is_success() { return None; }
 +        let bytes = response.body_mut().with_config().limit(65536).read_to_vec().ok()?;
-+        reply(&bytes)
++        reply(&bytes, action)
 +    })
 +}
 +
@@ -293,11 +267,14 @@ index 0000000..542e491
 +    ((1..=4096).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| raw.to_owned())
 +}
 +
-+fn reply(bytes: &[u8]) -> Option<String> {
++fn reply(bytes: &[u8], action: &str) -> Option<String> {
 +    let obj: Value = serde_json::from_slice(bytes).ok()?;
 +    if obj["result"] != "success" { return None; }
 +    if let Some(code) = obj.get("errorCode")
 +        && code != "200" && code != 200 { return None; }
++    // Reset may acknowledge success without a message. The follow-up Check
++    // must independently establish whether time was actually added.
++    if action == "Reset" { return Some(String::new()); }
 +    Some(obj["errorMsg"].as_str()?.to_owned())
 +}
 +
@@ -314,22 +291,16 @@ index 0000000..542e491
 +}
 +
 +fn direct(mut request: impl FnMut(&str) -> Option<String>) -> Status {
-+    use ResultCode::*;
-+    let Some(before) = request("Check").and_then(|s| countdown(&s)) else { return Status::new(Failed); };
-+    // A Mac fallback may already have renewed it. Avoid a redundant reset.
-+    if before > MAX_SESSION - WEEK {
-+        return Status { code: Verified, at: now(), remaining: before };
-+    }
-+    if request("Reset").is_none() { return Status::new(Failed); }
-+    let Some(after) = request("Check").and_then(|s| countdown(&s)) else { return Status::new(Unverified); };
-+    if after <= before + 60 || after < MAX_SESSION - WEEK { return Status::new(Unverified); }
-+    Status { code: Verified, at: now(), remaining: after }
++    let Some(before) = request("Check").and_then(|s| countdown(&s)) else { return Status::Failed; };
++    if request("Reset").is_none() { return Status::Failed; }
++    let Some(after) = request("Check").and_then(|s| countdown(&s)) else { return Status::Unverified; };
++    Status::Measured { before, after }
 +}
 +
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
-+    use ResultCode::*;
++    use Status::*;
 +
 +    struct Fixture(PathBuf);
 +    impl Fixture {
@@ -362,114 +333,113 @@ index 0000000..542e491
 +            assert!(!ui.active);
 +            assert!(rx.try_recv().is_err());
 +        }
-+        // Model a recent request without launching any real apps.
-+        ui.active = true;
-+        Status::new(Requested).save(&ui.state).unwrap();
-+        ui.change(false, false, &updates);
-+        assert!(!Renewal::new(&settings).enabled);
-+        ui.change(true, false, &updates);
-+        assert!(Renewal::new(&settings).enabled);
-+        assert!(rx.try_recv().is_err());
 +    }
 +
 +    #[test]
-+    fn untrusted_or_missing_session_uses_only_lg_app() {
++    fn each_start_renews_even_a_recent_session() {
 +        let home = Fixture::create();
-+        let source = home.0.join("mock-session");
++        let token = home.0.join("mock-session");
 +        let path = home.0.join("status");
-+        for input in [None, Some("bad&token"), Some("abc\ndef"), Some("")] {
-+            if let Some(value) = input { write(&source, value.as_bytes()).unwrap(); }
-+            let status = attempt(&path, &source, |_| panic!("unexpected HTTPS"), |payload| {
-+                assert_eq!(payload, json!({"id":"com.palmdts.devmode","params":{"extend":true}}));
-+                assert!(!Status::load(&path).due(now()));
-+                true
-+            });
-+            assert_eq!(status.code, Requested);
-+            assert_eq!(Status::load(&path).code, Requested);
-+            assert!(!status.due(status.at + WEEK - 1));
-+            assert!(status.due(status.at + WEEK));
++        write(&token, b"TESTtoken123\r\n").unwrap();
++        // 1.4.7 may have checked moments before the upgrade.
++        let old = br#"{"at":100,"status":"verified","seconds":3593280}"#;
++        write(&path, old).unwrap();
++        let mut ui = Renewal::new(&home.0.join("settings"));
++        ui.enabled = true;
++        for (start, before) in [(101,"998:08:00"), (131,"999:59:30")] {
++            let result = attempt(&path, &token, start, |session| {
++                assert_eq!(session, "TESTtoken123");
++                let mut steps = [("Check",before), ("Reset",""), ("Check","999:59:59")].into_iter();
++                let status = direct(|action| {
++                    let (expected, answer) = steps.next().unwrap();
++                    assert_eq!(action, expected);
++                    Some(answer.to_string())
++                });
++                assert!(steps.next().is_none());
++                status
++            }, |_| panic!("unexpected app switch"));
++            ui.finished(result);
++            assert_eq!(ui.label(),"On · renewed");
++            assert!(ui.readings().unwrap().ends_with(&format!("{before}  →  999:59:59")));
++            assert_eq!(std::fs::read(&path).unwrap(), old);
 +        }
-+        let status = attempt(&path, &source, |_| unreachable!(), |_| false);
-+        assert_eq!(status.code, Failed);
-+        assert!(!status.due(status.at + RETRY - 1));
-+        assert!(status.due(status.at + RETRY));
++        let failed = attempt(&path, &token, 132, |_| Failed, |_| panic!("network failure stole focus"));
++        assert_eq!(failed, Failed);
 +    }
 +
 +    #[test]
-+    fn verified_extension_is_checked_and_persists_no_secret() {
++    fn visible_fallback_is_weekly_even_if_suspended_or_access_changes() {
 +        let home = Fixture::create();
 +        let source = home.0.join("mock-session");
 +        let path = home.0.join("status");
-+        write(&source, b"TESTtoken123\r\n").unwrap();
-+        let status = attempt(&path, &source, |token| {
-+            assert_eq!(token, "TESTtoken123");
-+            let mut steps = [("Check","190:07:00"), ("Reset","GNL"), ("Check","999:59:59")].into_iter();
-+            let status = direct(|action| {
-+                let (expected, answer) = steps.next().unwrap();
-+                assert_eq!(action, expected);
-+                Some(answer.to_string())
-+            });
-+            assert!(steps.next().is_none());
-+            status
-+        }, |_| panic!("unexpected app switch"));
-+        assert_eq!(status.code, Verified);
-+        assert_eq!(Status::load(&path).remaining, MAX_SESSION-1);
-+        assert!(!std::fs::read_to_string(&path).unwrap().contains("TESTtoken"));
-+        assert!(!status.due(status.at + 6*86400));
-+        assert!(status.due(status.at + WEEK));
-+        assert!(status.due(status.at - 1));
-+    }
-+
-+    #[test]
-+    fn recent_mac_renewal_skips_reset_and_keeps_original_deadline() {
-+        let mut calls = 0;
-+        let s = direct(|action| {
-+            calls += 1;
-+            assert_eq!(action,"Check");
-+            Some("880:00:00".into())
++        let blocked = |time| attempt(&path, &source, time, |_| unreachable!(), |_| panic!("second launch"));
++        let start = 1234567;
++        let result = attempt(&path, &source, start, |_| unreachable!(), |payload| {
++            assert_eq!(payload, json!({"id":"com.palmdts.devmode","params":{"extend":true}}));
++            assert_eq!(blocked(start + 1), Unverified);
++            true
 +        });
-+        assert_eq!(calls, 1);
-+        assert_eq!(s.code, Verified);
-+        assert!(!s.due(s.at + 47*3600));
-+        assert!(s.due(s.at + 48*3600));
++        assert_eq!(result, Requested);
++        assert_eq!(blocked(start + 2), Requested);
++        write(&source, b"mock123").unwrap();
++        let silent = Measured { before:100, after:MAX_SESSION };
++        assert_eq!(attempt(&path, &source, start + 3, |_| silent, |_| unreachable!()), silent);
++        write(&source, b"bad&token").unwrap();
++        assert_eq!(blocked(start + WEEK - 1), Requested);
++        assert_eq!(attempt(&path, &source, start + WEEK, |_| unreachable!(), |_| false), Failed);
++        assert_eq!(blocked(start + WEEK + 1), Failed);
++        assert_eq!(recent_fallback(&path, start + 2 * WEEK), None);
++        write(&path,br#"{"at":55,"status":"requested","seconds":0}"#).unwrap();
++        assert_eq!(blocked(56),Requested);
++        assert_eq!(recent_fallback(&path, 54), None);
++        assert_eq!(attempt(&path.join("bad"), &source, start, |_| unreachable!(), |_| unreachable!()), Storage);
 +    }
 +
 +    #[test]
-+    fn reject_invalid_status_expired_session_and_failed_verification() {
++    fn only_a_measured_increase_to_near_full_counts_as_renewed() {
++        let home = Fixture::create();
++        let mut ui = Renewal::new(&home.0.join("settings"));
++        ui.enabled = true;
++        for (a, b, label) in [
++            ("999:59:59","999:59:59","On · already near full"),
++            ("1000:00:00","999:59:59","On · already near full"),
++            ("999:59:58","999:59:59","On · renewed"),
++            ("998:08:00","998:08:00","Unconfirmed · check LG"),
++            ("120:00:00","121:00:00","Unconfirmed · check LG"),
++        ] {
++            let mut replies = [a, "GNL", b].into_iter();
++            ui.finished(direct(|_| replies.next().map(str::to_owned)));
++            assert_eq!(ui.label(),label);
++        }
++        ui.enabled = false;
++        assert_eq!(ui.label(),"Off");
++        assert_eq!(ui.readings(),None);
++    }
++
++    #[test]
++    fn parse_reset_acknowledgement_and_verify_timer_separately() {
 +        for s in ["0:00:00","1000:00:01","1001:00:00","999:60:00","10:59:60","100:0:1","<html>", "120:00:00:00"] {
 +            assert_eq!(countdown(s), None);
 +        }
 +        assert_eq!(countdown("1000:00:00"), Some(MAX_SESSION));
 +        assert_eq!(countdown("09:00:00"), Some(32400));
 +        for s in [r#"{"result":"fail","errorMsg":"999:00:00"}"#,
-+                  r#"{"result":"success","errorCode":"400","errorMsg":"no"}"#,
-+                  r#"{"result":"success"}"#, "success", "{}{}"] {
-+            assert!(reply(s.as_bytes()).is_none());
++                  r#"{"result":"success","errorCode":"400","errorMsg":"no"}"#, "success", "{}{}"] {
++            for op in ["Check","Reset"] { assert_eq!(reply(s.as_bytes(),op), None); }
 +        }
-+        assert_eq!(reply(br#"{"result":"success","errorCode":"200","errorMsg":"GNL"}"#).as_deref(), Some("GNL"));
-+        assert_eq!(direct(|_| None).code, Failed);
++        assert_eq!(reply(br#"{"result":"success"}"#,"Check"), None);
++        assert!(reply(br#"{"result":"success"}"#,"Reset").is_some());
++        assert!(reply(br#"{"result":"success","errorCode":"200","errorMsg":"GNL"}"#,"Reset").is_some());
++        assert_eq!(reply(br#"{"result":"success","errorMsg":"999:02:01"}"#,"Check").as_deref(),Some("999:02:01"));
++        assert_eq!(direct(|_| None), Failed);
 +        for (answers, code) in [
 +            ([Some("0:00:00"), None, None], Failed),
 +            ([Some("130:00:00"), None, None], Failed),
 +            ([Some("130:00:00"), Some("GNL"), None], Unverified),
-+            ([Some("130:00:00"), Some("GNL"), Some("130:00:00")], Unverified),
-+            ([Some("130:00:00"), Some("GNL"), Some("131:00:00")], Unverified),
 +        ] {
 +            let mut iter = answers.into_iter();
-+            assert_eq!(direct(|_| iter.next().unwrap().map(str::to_owned)).code, code);
++            assert_eq!(direct(|_| iter.next().unwrap().map(str::to_owned)), code);
 +        }
-+    }
-+
-+    #[test]
-+    fn pending_or_broken_storage_does_not_trigger_a_launch_loop() {
-+        let home = Fixture::create();
-+        let path = home.0.join("status");
-+        Status::new(Busy).save(&path).unwrap();
-+        assert!(!Status::load(&path).due(now()));
-+        write(&path,b"{").unwrap();
-+        assert!(Status::load(&path).due(now()));
-+        let failed = attempt(&path.join("bad"), &path, |_| unreachable!(), |_| unreachable!());
-+        assert_eq!(failed.code, Storage);
 +    }
 +}
 diff --git a/crates/gfn-app/src/settings.rs b/crates/gfn-app/src/settings.rs
@@ -592,7 +562,7 @@ index 0000000..7ca4286
 +    }
 +}
 diff --git a/crates/gfn-app/src/ui/mod.rs b/crates/gfn-app/src/ui/mod.rs
-index 6cf9bc6..3f0337b 100644
+index 6cf9bc6..a36a66c 100644
 --- a/crates/gfn-app/src/ui/mod.rs
 +++ b/crates/gfn-app/src/ui/mod.rs
 @@ -25,6 +25,7 @@ use crate::session::{self, Profile, Stats, Takeover};
@@ -711,7 +681,7 @@ index 6cf9bc6..3f0337b 100644
  
      fn help(self) -> &'static str {
          match self {
-+            Self::Renewal => tr!("Extend LG Developer Mode now and on launch about once a week. If LG opens Developer Mode, check the timer and return with Home. Use Extend before a long break.", "Extiende el modo desarrollador de LG ahora y al iniciar cada semana. Si LG abre Developer Mode, revisa el tiempo y vuelve con Inicio. Usa Extender antes de una pausa larga."),
++            Self::Renewal => tr!("Renew silently when enabled and on every full start. If LG must open Developer Mode, it opens at most once a week. Check its timer and return with Home.", "Renueva en segundo plano al activar y al iniciar la app. Si hace falta abrir el modo desarrollador de LG, se abre como máximo una vez por semana. Revisa el tiempo y vuelve con Inicio."),
              Self::Diagnostics => tr!("Makes a report of the app's last runs, your TV and your settings, to send to the developer if something goes wrong. Your phone downloads it with a QR code.", "Crea un informe de las últimas ejecuciones de la app, tu TV y tus ajustes, para enviarlo al desarrollador si algo falla. Tu celular lo descarga con un código QR."),
              Self::Language => tr!("Language of the app and your games.", "Idioma de la app y de tus juegos."),
 +            Self::Preset => tr!("Start with Balanced. Try Detail or Ultra for sharper video, Motion for faster play, or Direct for the alternate decoder. Presets start with HDR off.", "Empieza con Balanced. Detail y Ultra mejoran la nitidez, Motion prioriza la fluidez y Direct usa otro decodificador. Los perfiles desactivan HDR."),
@@ -782,7 +752,7 @@ index 6cf9bc6..3f0337b 100644
              saved.resolution = chosen.resolution;
              saved.fps = chosen.fps;
          }
-@@ -2349,7 +2373,7 @@ impl App {
+@@ -2349,16 +2373,19 @@ impl App {
              below = rect.y + rect.h;
          }
  
@@ -791,7 +761,11 @@ index 6cf9bc6..3f0337b 100644
          if tab == SettingsTab::Account {
              p.paragraph(window, tr!("Settings only offer the picture sizes and frame rates your membership includes.", "Configuración solo ofrece los tamaños de imagen y cuadros por segundo que incluye tu membresía."), Rect::new(MARGIN, help_y, SETTINGS_W, 120.0), 28.0, DIM, Align::Left);
          } else if !on_tabs {
-@@ -2358,7 +2382,7 @@ impl App {
+             let row = rows[focus];
+             let used = p.paragraph(window, row.help(), Rect::new(MARGIN, help_y, SETTINGS_W, 160.0), 28.0, DIM, Align::Left);
++            if row == SettingRow::Renewal && let Some(note) = self.renewal.readings() {
++                p.text(window, &note, MARGIN, help_y + used + 24.0, 28.0, TEXT, false, Align::Left);
++            }
              if row == SettingRow::VibrationTest && let Some(note) = vibration_note {
                  p.text(window, note, MARGIN, help_y + used + 24.0, 28.0, WARN, false, Align::Left);
              }
@@ -800,7 +774,7 @@ index 6cf9bc6..3f0337b 100644
                  let mut note = tr!("Changes apply to the next game you start.", "Los cambios se aplican al próximo juego que inicies.").to_owned();
                  if row == SettingRow::Region && let Some(lowest) = &lowest_ping_note {
                      note = format!("{lowest} {note}");
-@@ -2522,11 +2546,22 @@ fn stats_rows(profile: Option<&Profile>, stats: Option<&Stats>) -> Vec<(&'static
+@@ -2522,11 +2549,22 @@ fn stats_rows(profile: Option<&Profile>, stats: Option<&Stats>) -> Vec<(&'static
          let lag = stats.display_lag_ms.map(|ms| ms as f64);
          rows.push((tr!("Display lag", "Retraso de pantalla"), number(lag, 0, "ms"), lag.is_some_and(|ms| ms > 100.0)));
      }
@@ -1944,7 +1918,7 @@ index 90bf9dc..db885fb 100644
      fn captures_media_id_and_source_info_verbatim() {
          let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 diff --git a/pkg/appinfo.json b/pkg/appinfo.json
-index c4ea15b..26a9634 100644
+index c4ea15b..8d15c34 100644
 --- a/pkg/appinfo.json
 +++ b/pkg/appinfo.json
 @@ -1,10 +1,10 @@
@@ -1953,7 +1927,7 @@ index c4ea15b..26a9634 100644
 -  "version": "1.4.3",
 -  "vendor": "GFNwebOS",
 +  "id": "local.gfn.c9test",
-+  "version": "1.4.7",
++  "version": "1.4.8",
 +  "vendor": "Local C9 build",
    "type": "native",
    "main": "gfn-app",

@@ -24,11 +24,14 @@ For 2020 and newer TVs, first check whether [LG offers the official app](https:/
 
 You’ll need an LG developer account, a GeForce NOW account and a controller. Connect your computer and TV to the same home network.
 
-**Windows** — If you already have the TV package (`.ipk`), follow the [Windows instructions](docs/setup.md#install-from-windows). This repo distributes source code. Building the package requires a Mac.
+**Windows** — If you already have the TV package (`.ipk`), follow the [Windows instructions](docs/setup.md#install-from-windows). Building the package requires a Mac.
 
-### 1. Build the installer on your Mac
+### 1. Get the Mac installer
 
-Use an **Apple silicon Mac** with **macOS 15+** and **Node.js 22+**. If you have **GFN C9 Installer 1.4.1** or later, open it and skip to step 2.
+Use an **Apple silicon Mac** with **macOS 15+** and **Node.js 22+**. When a build is available in [Releases](https://github.com/jongstra/geforce-now-for-lg-c9-tv/releases), [download the installer ZIP](https://github.com/jongstra/geforce-now-for-lg-c9-tv/releases/latest/download/GFN-C9-Installer-macOS.zip), unzip it and open **GFN C9 Installer**. Continue to step 2. The app is signed locally and has no Apple notarization.
+
+<details>
+<summary>Build from source if there’s no ZIP or you prefer to compile it yourself</summary>
 
 [Install the build tools](docs/build-tv.md#set-up-the-mac) once, then paste this into Terminal. Allow several minutes.
 
@@ -40,6 +43,10 @@ rustup toolchain install nightly-2026-10-08 --profile minimal --component rust-s
 ./scripts/build-mac.sh &&
 open "build/GFN C9 Installer.app"
 ```
+
+To reopen the installer, double-click `build/GFN C9 Installer.app` in Finder.
+
+</details>
 
 ### 2. Connect and install
 
@@ -56,7 +63,7 @@ Press **Red** on the LG remote during play to check resolution and frame rate. [
 
 ## Keep the app installed
 
-**TV renewal is experimental in 1.4.7.** Enable **Settings → General → Renew on launch** in GFN. Check the timer in LG Developer Mode. If LG opens its app, return to GFN with **Home**. This feature has passed local tests only.
+Turn on **Settings → General → Renew on launch** in GFN. Each full start tries to extend Developer Mode silently. Highlight the setting to compare LG’s timer before and after. If LG must open Developer Mode, GFN asks at most once a week. Check **Remain Session** there and return with **Home**.
 
 For long breaks, enable the optional **weekly Mac backup** or use **Extend** on the TV before time runs out. After expiry the next reboot removes Developer Mode apps. [Renewal options and recovery](docs/setup.md#keep-developer-mode-active)
 

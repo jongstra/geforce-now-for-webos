@@ -99,7 +99,45 @@ private func scheduler(_ root: URL, _ received: String) throws {
     try inactive()
 }
 
-private func exercise(_ resources: URL, _ root: URL) throws {
+@MainActor private func doneScreen(_ session: TVSession, _ root: URL) async throws {
+    let wizard = Wizard(testRoot:root)
+    try require(wizard.schedule.source.path == root.appendingPathComponent("worker").path, "Unexpected test helper")
+    func waitForIdle() async throws {
+        let limit = ContinuousClock.now.advanced(by:.seconds(45))
+        while wizard.busy && ContinuousClock.now < limit { try await Task.sleep(for:.milliseconds(25)) }
+        try require(!wizard.busy && wizard.problem.isEmpty, "Wizard operation failed")
+    }
+    func log() throws -> String {
+        try String(contentsOf:root.appendingPathComponent("fixture.log"),encoding:.utf8)
+    }
+    let before = try log()
+    wizard.stage = .review
+    wizard.hold(session, until:.now.advanced(by:.seconds(60)))
+    wizard.install()
+    try await waitForIdle()
+    let installed = try log()
+    try require(wizard.stage == .done && wizard.opened && wizard.session === session, "Lost pairing after install")
+    try require(!installed.dropFirst(before.count).contains("Simulated token request"), "Unrequested token fetch")
+    wizard.enableWeeklyRenewal()
+    wizard.enableWeeklyRenewal()
+    try await waitForIdle()
+    try require(try log().dropFirst(installed.count) == "Simulated token request\n", "Unexpected TV action on Done")
+    try require(wizard.stage == .done && wizard.opened && wizard.confirmed && wizard.session == nil,
+                "Done screen renewal did not complete")
+    try require(!fm.fileExists(atPath:session.base.path), "Renewal retained pairing files")
+    wizard.manage(disable:true)
+    try await waitForIdle()
+    try require(!wizard.managed, "Turning off renewal from Done failed")
+    let stale = try TVSession(session.resources)
+    wizard.hold(stale, until:.now)
+    wizard.enableWeeklyRenewal()
+    try require(wizard.stage == .done && !wizard.busy && wizard.session == nil &&
+                !fm.fileExists(atPath:stale.base.path), "Expired session reused")
+    wizard.back()
+    try require(wizard.stage == .pair, "Cannot reconnect from Done")
+}
+
+@MainActor private func exercise(_ resources: URL, _ root: URL) async throws {
     try validation()
     let bad = try TVSession(resources)
     defer { bad.clear() }
@@ -110,7 +148,7 @@ private func exercise(_ resources: URL, _ root: URL) throws {
 
     let session = try TVSession(resources)
     defer { session.clear() }
-    try require(session.appID == "local.gfn.c9test" && session.filename == "local.gfn.c9test_1.4.7_arm.ipk",
+    try require(session.appID == "local.gfn.c9test" && session.filename == "local.gfn.c9test_1.4.8_arm.ipk",
                 "Unexpected TV application or version")
     try session.prepare()
     try require(try permissions(session.base) == 0o700, "TV key directory permissions")
@@ -150,12 +188,12 @@ private func exercise(_ resources: URL, _ root: URL) throws {
         try require(log.contains("SHA-256 " + icon.digest), "Upload integrity for \(icon.title)")
     }
     try require(log.components(separatedBy:"Simulated install").count == choices.count + 1, "Unexpected install count")
-    session.clear()
+    try await doneScreen(session, root)
     try require(!fm.fileExists(atPath:session.base.path), "Pairing data left on disk")
 }
 
 @main private struct Integration {
-    static func main() {
+    @MainActor static func main() async {
         do {
             let args = CommandLine.arguments
             let resources = URL(fileURLWithPath:args[1])
@@ -164,7 +202,7 @@ private func exercise(_ resources: URL, _ root: URL) throws {
                             "Unverified test dependencies")
                 return
             }
-            try exercise(resources, URL(fileURLWithPath:args[2], isDirectory:true))
+            try await exercise(resources, URL(fileURLWithPath:args[2], isDirectory:true))
         } catch {
             FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
             exit(1)

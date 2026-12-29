@@ -2,6 +2,12 @@ import Foundation
 import SwiftUI
 import AppKit
 
+#if TEST
+private let installerDefaults: UserDefaults? = nil
+#else
+private let installerDefaults: UserDefaults? = .standard
+#endif
+
 enum Step { case pair, review, done }
 @MainActor final class Wizard: ObservableObject {
     static let shared = Wizard()
@@ -12,7 +18,7 @@ enum Step { case pair, review, done }
     @Published var details = ""
     @Published var stage = Step.pair
     @Published var opened = false
-    @Published var artwork = LauncherIcon(rawValue: UserDefaults.standard.string(forKey:"launcherIconV2") ?? "") ?? .eclipse
+    @Published var artwork = LauncherIcon(rawValue: installerDefaults?.string(forKey:"launcherIconV2") ?? "") ?? .eclipse
     @Published var hasOriginal = false
     @Published var removeOld = false
     @Published var renew = false
@@ -20,7 +26,7 @@ enum Step { case pair, review, done }
     @Published var renewalLine = ""
     @Published var managed = false
     @Published var confirmed = false
-    @Published var remember = UserDefaults.standard.object(forKey: "rememberPairing") as? Bool ?? true
+    @Published var remember = installerDefaults?.object(forKey: "rememberPairing") as? Bool ?? true
     @Published var hasPairing = false
     private var pairing = PairingStore()
     private var autofilledAddress: String?
@@ -42,6 +48,7 @@ enum Step { case pair, review, done }
         }
     }
     func start() {
+        closed = false
         guard !initialized else { return }
         initialized = true
         updateStatus()
@@ -74,20 +81,26 @@ enum Step { case pair, review, done }
             } catch { problem = error.localizedDescription; return }
         }
         remember = value
-        UserDefaults.standard.set(value, forKey:"rememberPairing")
+        installerDefaults?.set(value, forKey:"rememberPairing")
     }
     func back() {
+        guard !busy else { return }
         reset()
         if hasPairing { loadPairing() }
     }
 
+    #if TEST
+    let schedule: Renewal
+    init(testRoot: URL = FileManager.default.temporaryDirectory) { schedule = Renewal(testRoot:testRoot) }
+    #else
     let schedule = Renewal()
-    var session: TVSession?
+    #endif
+    @Published var session: TVSession?
     func updateStatus() {
         managed = schedule.configured || schedule.installed
         confirmed = schedule.configured && schedule.loaded
         guard confirmed else {
-            renewalLine = managed ? "Mac schedule inactive. Reconnect to set up renewal." : "Renewal from this Mac is off."
+            renewalLine = managed ? "Weekly Mac renewal is inactive." : "Renewal from this Mac is off."
             return
         }
         if let status = schedule.status, let t = status.lastSuccess {
@@ -110,14 +123,54 @@ enum Step { case pair, review, done }
             DispatchQueue.main.async { self.status = ""; self.updateStatus() }
         }
     }
-    private var expiry: Timer?
+    private var closed = false
+    private var expiry: Task<Void, Never>?
+    private var expiresAt = ContinuousClock.now
     var ip: String { address.trimmingCharacters(in: .whitespacesAndNewlines) }
     var busy: Bool { !status.isEmpty }
-    func reset() {
-        autofilledAddress = nil
-        expiry?.invalidate()
+    private func clearSession() {
+        expiry?.cancel()
+        expiry = nil
         session?.clear()
         session = nil
+    }
+    func windowClosed() {
+        closed = true
+        clearSession()
+    }
+    private func expire() {
+        clearSession()
+        if stage == .review {
+            reset()
+            problem = "The connection closed after 10 minutes. Turn Key Server back on and connect again."
+        }
+    }
+    // Installation and the Done screen share the deadline set at pairing.
+    func hold(_ active: TVSession, until deadline: ContinuousClock.Instant) {
+        guard !closed else { active.clear(); return }
+        session = active
+        expiresAt = deadline
+        guard ContinuousClock.now < deadline else { expire(); return }
+        expiry = Task { [weak self] in
+            do { try await Task.sleep(until:deadline, clock:.continuous) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            self?.expire()
+        }
+    }
+    // A worker owns the session exclusively until it finishes. A timeout or
+    // window close cannot remove the key directory from under a running CLI.
+    private func takeSession() -> TVSession? {
+        guard let active = session else { return nil }
+        guard ContinuousClock.now < expiresAt else { expire(); return nil }
+        expiry?.cancel()
+        expiry = nil
+        session = nil
+        return active
+    }
+    func reset() {
+        autofilledAddress = nil
+        clearSession()
         code = ""
         hasOriginal = false
         removeOld = false
@@ -126,7 +179,7 @@ enum Step { case pair, review, done }
         stage = .pair
     }
     func connect() {
-        guard !busy, localAddress(ip), validCode(code) else { return }
+        guard !busy, stage == .pair, localAddress(ip), validCode(code) else { return }
         let host = ip, pass = code, resources = Bundle.main.resourceURL!
         code = ""
         autofilledAddress = nil
@@ -137,8 +190,10 @@ enum Step { case pair, review, done }
                 try active.prepare()
                 DispatchQueue.main.async { self.status = "Checking the TV at " + host + "…" }
                 let info = try active.pair(address: host, code: pass)
+                let deadline = ContinuousClock.now.advanced(by:.seconds(600))
                 let old = active.originalInstalled()
                 DispatchQueue.main.async {
+                    guard !self.closed else { active.clear(); self.reset(); return }
                     if self.remember {
                         do {
                             try self.pairing.save(TVPairing(address:host, passphrase:pass))
@@ -148,17 +203,9 @@ enum Step { case pair, review, done }
                     self.details = info
                     self.hasOriginal = old
                     self.updateStatus()
-                    self.session = active
                     self.stage = .review
                     self.status = ""
-                    self.expiry = Timer.scheduledTimer(withTimeInterval: 600, repeats: false) { _ in
-                        DispatchQueue.main.async {
-                            if !self.busy && self.stage == .review {
-                                self.reset()
-                                self.problem = "The connection closed after 10 minutes. Turn Key Server back on and connect again."
-                            }
-                        }
-                    }
+                    self.hold(active, until:deadline)
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -169,8 +216,8 @@ enum Step { case pair, review, done }
         }
     }
     func install(renewOnly: Bool = false) {
-        guard !busy, stage == .review, let active = session else { return }
-        expiry?.invalidate()
+        guard !busy, stage == .review, let active = takeSession() else { return }
+        let deadline = expiresAt
         let artwork = self.artwork
         let enroll = renew || renewOnly, erase = removeOld && hasOriginal, scheduler = schedule
         status = renewOnly ? "Checking the session…" : "Sending GFN C9 Test to your TV…"
@@ -178,7 +225,7 @@ enum Step { case pair, review, done }
             do {
                 if !renewOnly {
                     try active.install(icon:artwork)
-                    UserDefaults.standard.set(artwork.rawValue, forKey:"launcherIconV2")
+                    installerDefaults?.set(artwork.rawValue, forKey:"launcherIconV2")
                 }
                 var notice = ""
                 if enroll {
@@ -194,19 +241,50 @@ enum Step { case pair, review, done }
                         result = active.removeOriginal() ? "Removed GFN webOS 0.2.0." : "Could not confirm removal of the earlier app."
                     } else { result = "Kept the earlier app because launch was not confirmed." }
                 }
-                active.clear()
                 let note = notice, old = result
                 DispatchQueue.main.async {
                     self.reset()
                     self.updateStatus()
                     self.opened = launched
                     self.oldResult = old
-                    if !renewOnly { self.stage = .done } else if self.hasPairing { self.loadPairing() }
+                    if !renewOnly { self.stage = .done }
+                    if !enroll && !self.confirmed {
+                        self.hold(active, until:deadline)
+                    } else {
+                        active.clear()
+                    }
+                    if renewOnly && self.hasPairing && !self.closed { self.loadPairing() }
                     self.problem = note
                 }
             } catch {
                 active.clear()
                 DispatchQueue.main.async { self.reset(); self.problem = error.localizedDescription }
+            }
+        }
+    }
+    func enableWeeklyRenewal() {
+        guard !busy, stage == .done, !confirmed, let active = takeSession() else { return }
+        let scheduler = schedule, deadline = expiresAt
+        status = "Requesting renewal from LG…"
+        DispatchQueue.global(qos:.userInitiated).async {
+            let notice: String
+            do {
+                guard ContinuousClock.now < deadline else {
+                    throw SetupFailure("The connection expired. Reconnect to enable renewal.")
+                }
+                // Fetch only on explicit opt-in. The helper needs no TV files.
+                let token = try active.renewalToken()
+                active.clear()
+                try scheduler.enable(token:token)
+                notice = ""
+            } catch {
+                active.clear()
+                notice = "Mac renewal setup failed. " + error.localizedDescription
+            }
+            DispatchQueue.main.async {
+                self.updateStatus()
+                self.problem = notice
+                self.status = ""
             }
         }
     }
@@ -322,7 +400,7 @@ struct SetupWindow: View {
                             }
                         }
                     }
-                    item("shippingbox","GFN C9 Test  ·  1.4.7  ·  Unofficial","Sign-in is stored on the TV. Game mode and Wi-Fi Direct discovery may change during play. The app attempts to restore them on exit.")
+                    item("shippingbox","GFN C9 Test  ·  1.4.8  ·  Unofficial","Sign-in is stored on the TV. Game mode and Wi-Fi Direct discovery may change during play. The app attempts to restore them on exit.")
                     if model.hasOriginal {
                         Toggle("Remove GFN webOS 0.2.0 after the new app opens",isOn:$model.removeOld)
                     }
@@ -338,11 +416,11 @@ struct SetupWindow: View {
                     Text("Pairing closes after 10 minutes.").font(.callout).foregroundStyle(.secondary)
                 }.disabled(model.busy)
             } else {
-                VStack(alignment:.leading,spacing:17) {
-                    item("person.crop.circle", model.opened ? "Check GFN C9 Test on your TV" : "Open GFN C9 Test from TV Home","If prompted, verify the NVIDIA sign-in page on your phone. Turn Key Server off and leave Dev Mode Status on.")
-                    item("clock.arrow.circlepath","Renew Developer Mode on the TV","In GFN Settings → General, turn on Renew on launch. If you haven’t played recently, check the timer in Developer Mode and use Extend before it expires.")
-                    item("gamecontroller","Connect your Xbox controller","Open Controllers in the TV app. Hold Pair on the Xbox controller until the logo flashes rapidly, then select it on screen.")
-                    item("play.rectangle","Start with Balanced  ·  1080p60","Press the red button on the remote during play. If the sound skips, check Peak packet gap and Wi-Fi Direct. Try Motion for faster play or Detail for a sharper picture if available.")
+                VStack(alignment:.leading,spacing:12) {
+                    item("person.crop.circle", model.opened ? "Check GFN C9 Test on your TV" : "Open GFN C9 Test from TV Home","Verify the NVIDIA sign-in page on your phone. Turn off Key Server and leave Dev Mode Status on.")
+                    item("clock.arrow.circlepath","Renew Developer Mode on the TV","In GFN Settings → General, enable Renew on launch. GFN tries silently at each full start. Developer Mode may open once a week if needed.")
+                    item("gamecontroller","Connect your Xbox controller","Open Controllers. Hold Pair until the Xbox logo flashes rapidly, then select your controller.")
+                    item("play.rectangle","Start with Balanced  ·  1080p60","Press the red button for stats. If audio skips, check Peak packet gap and Wi-Fi Direct.")
                     if !model.oldResult.isEmpty { Text(model.oldResult).foregroundStyle(.secondary) }
                 }
             }
@@ -351,13 +429,24 @@ struct SetupWindow: View {
                 VStack(alignment:.leading,spacing:8) {
                     Label(model.renewalLine,systemImage:model.confirmed ? "clock.badge.checkmark" : "clock")
                         .fontWeight(.medium)
+                    if model.stage == .done && !model.confirmed && !model.busy {
+                        if model.session != nil {
+                            Text("This Mac saves your LG session in Keychain and requests renewal now, then weekly. Keep it online regularly.")
+                                .foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
+                            Button("Enable weekly Mac renewal") { model.enableWeeklyRenewal() }
+                        } else {
+                            Text("Turn Key Server back on and reconnect. Select weekly Mac renewal, then choose Renew only to skip installation.")
+                                .foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
+                            Button("Reconnect to TV") { model.back() }
+                        }
+                    }
                     if model.managed {
                         HStack {
                             if model.confirmed { Button("Renew now") { model.manage(disable:false) } }
                             Button("Turn off renewal") { model.manage(disable:true) }
                         }.disabled(model.busy)
-                    } else {
-                        Text(model.stage == .pair ? "After connecting, you can add this Mac as a backup." : "You can add weekly Mac renewal by connecting again.")
+                    } else if model.stage == .pair {
+                        Text("After connecting, you can add this Mac as a backup.")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -389,6 +478,7 @@ struct SetupWindow: View {
         .padding(.horizontal,30).padding(.top,20).padding(.bottom,21)
         .frame(width:636,height:620,alignment:.topLeading)
         .onAppear { model.start() }
+        .onDisappear { model.windowClosed() }
         .interactiveDismissDisabled(model.busy)
         .onChange(of:model.busy) { _, value in
             NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain })?.standardWindowButton(.closeButton)?.isEnabled = !value
@@ -398,6 +488,7 @@ struct SetupWindow: View {
         } message: { Text(model.problem) }
     }
 }
+#if !TEST
 @main struct SetupApp: App {
     @NSApplicationDelegateAdaptor(Delegate.self) var delegate
     var body: some Scene {
@@ -406,3 +497,4 @@ struct SetupWindow: View {
             .restorationBehavior(.disabled)
     }
 }
+#endif

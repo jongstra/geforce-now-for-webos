@@ -67,7 +67,10 @@ function fakeResponse(accept,reject,info){
   if(op.startsWith('/bin/ls -l ') && uploaded) return done('-rw------- 1 prisoner prisoner '+uploaded.length+' fixture.ipk');
   if(op.startsWith('/usr/bin/tail -c 200 ') && uploaded) return done(crypto.createHash('md5').update(uploaded.subarray(-200)).digest('hex')+'  -');
   if(op.startsWith('/bin/rm -f ')){uploaded=null;return done();}
-  if(op==='cat /var/luna/preferences/devmode_enabled') return done('ExampleToken08');
+  if(op==='cat /var/luna/preferences/devmode_enabled'){
+    console.log('Simulated token request');
+    return done('ExampleToken08');
+  }
   if(op.includes('/getSystemInfo ')) return done({returnValue:true,modelName:'WEBOS4.5',sdkVersion:'4.10.0',firmwareVersion:'05.50.00',boardType:'O18_DVB_EU',otaId:'TEST-ONLY'});
   if(op.includes('/getSessionList ')) return done({returnValue:false,errorText:'Service does not exist: com.webos.service.sessionmanager'});
   if(op.includes('/dev/install ') && uploaded){
@@ -78,7 +81,7 @@ function fakeResponse(accept,reject,info){
   if(op.includes('/dev/listApps ')) {
     const apps = [];
     if (legacyInstalled) apps.push({id:original,visible:true,version:'0.2.0',type:'native',title:'GFN webOS (dev)'});
-    if (installed) apps.push({id,visible:true,version:'1.4.7',type:'native',title:'GFN C9 Test'});
+    if (installed) apps.push({id,visible:true,version:'1.4.8',type:'native',title:'GFN C9 Test'});
     apps.push({id:original+'.other',visible:true,version:'0.2.0',type:'native',title:'Another app'});
     return done({returnValue:true,apps});
   }

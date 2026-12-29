@@ -4,7 +4,7 @@
 
 ## Install from Windows
 
-Windows 10 and 11 can install a prebuilt TV package. The build scripts and the optional weekly helper require macOS. Obtain a trusted `local.gfn.c9test_1.4.7_arm.ipk` from someone who built this source. The GitHub source ZIP cannot be installed on a TV.
+Windows 10 and 11 can install a prebuilt TV package. The build scripts and the optional weekly helper require macOS. Obtain a trusted `local.gfn.c9test_1.4.8_arm.ipk` from someone who built this source. The GitHub source ZIP cannot be installed on a TV.
 
 1. Download [webOS Dev Manager for Windows](https://github.com/webosbrew/dev-manager-desktop#download). Use the x64 MSI on a typical Intel or AMD PC.
 2. Connect the PC and TV to the same home network. Open LG’s **Developer Mode** app on the TV, sign in, enable **Dev Mode Status** and let the TV restart. Reopen Developer Mode and enable **Key Server**.
@@ -30,28 +30,29 @@ Open **Developer Mode** on the TV and check **Remain Session**. A full 1,000 hou
 | --- | --- |
 | **Manual** | Press **Extend** in LG Developer Mode while online, before time runs out. A 30-day reminder gives a buffer for a 1,000-hour session. |
 | **TV launch check** (experimental) | If you open GFN regularly, turn on **Settings → General → Renew on launch** in GFN C9 Test. No computer needed. |
-| **Weekly Mac backup** | Useful for long breaks. After **Connect**, check **Renew Developer Mode weekly from this Mac**. For an existing installation, leave old-app removal unchecked and select **Renew only**. |
+| **Weekly Mac backup** | Useful for long breaks. After **Connect**, check **Renew Developer Mode weekly from this Mac**. After installation, choose **Enable weekly Mac renewal** on the Done screen. |
 
 **If time runs out**, LG no longer lets you extend that session. The next reboot disables Developer Mode and removes apps installed through it. Re-enable Developer Mode, restart the TV, enable Key Server, reconnect and reinstall. Set up renewal again. LG also lists ten TV reboots without network access as a reason Developer Mode turns off. [LG’s session rules](https://webostv.developer.lge.com/develop/getting-started/developer-mode-app)
 
 ### TV launch check
 
-Off by default. Enabling it starts a check immediately if due. The next checks happen on full starts of the TV app, roughly once a week. Resuming a suspended app or keeping a game open does not start a check. Turn it off in the same menu. This setting applies to the whole TV across all GFN accounts.
+Enable **Settings → General → Renew on launch** on the TV. This setting starts off and applies to all GFN accounts on that TV. Turning it on triggers the first attempt. Each full launch tries again in the background. Resuming the app or starting a game within GFN skips this step.
 
-The TV runs one background task. When webOS permits access, it uses the active session to ask LG directly for the countdown. If at least a week of a 1,000-hour session has elapsed, it requests an extension and checks the countdown again. A recent Mac or manual renewal can therefore skip a redundant request.
+Highlight **Renew on launch** to see LG’s countdown before and after the request in hours, minutes and seconds. For a second test, wait a minute, press **Back** from the library, choose **Exit**, then reopen GFN from Home. Leave Mac renewal off and avoid pressing **Extend** while comparing readings.
 
-| Status in GFN | What to do |
+| Status | Meaning |
 | --- | --- |
-| **On · about … h left** | LG reported a recent or extended session. The displayed time is an estimate based on that reply. |
-| **On · check LG timer** | The TV app could not read the session. It asked [LG Developer Mode to extend](https://forum.webostv.developer.lge.com/t/whats-the-way-to-extend-dev-time-with-webos-cli/28033). That screen may take focus. Verify **Remain Session**, use **Extend** if needed, then select GFN from **Home**. Opening the screen alone does not confirm renewal. |
-| **Failed** or **Unconfirmed** | Check the TV’s internet connection and use **Extend** manually. A later full launch can retry after an hour. |
+| **On · renewed** | LG’s timer increased to within one minute of 1,000 hours. |
+| **On · already near full** | Both readings were near 1,000 hours. No increase could be measured. |
+| **On · check LG timer** | webOS hid the session. GFN asked [LG Developer Mode to extend](https://forum.webostv.developer.lge.com/t/whats-the-way-to-extend-dev-time-with-webos-cli/28033). Check **Remain Session** there and return with **Home**. Opening the screen alone does not confirm an extension. |
+| **Failed** or **Unconfirmed** | Check the internet connection and LG’s timer. Use **Extend** manually if needed. |
 | **Could not save setting** | Check TV storage. Use manual renewal until the setting saves. |
 
-**First C9 test** — Note the timer before enabling. Check again afterward. If the session was extended in the last week, the direct check may simply report the time left. Open GFN again to confirm there is no immediate repeat request. Keep manual reminders or the Mac backup until you have confirmed a real extension on your firmware.
-
-The app keeps the preference, status, time and last observed countdown locally. It never writes a copy of the session token or includes one in diagnostics. HTTPS requests go only to LG and do not follow redirects. The on-TV paths have been tested with simulated responses, not on a physical C9.
+If the TV can read its LG session, GFN requests an extension silently every full start. Otherwise it can open LG Developer Mode at most once every seven days. A failed internet request does not switch apps. GFN saves the preference and the last visible fallback attempt locally. Silent readings stay in memory. The app sends its session token only to LG over HTTPS and keeps it out of saved settings and diagnostics.
 
 ### Weekly Mac backup
+
+After installation, click **Enable weekly Mac renewal** on the Done screen. Pairing lasts ten minutes from connection. If it has expired, enable **Key Server** on the TV, reconnect, check **Renew Developer Mode weekly from this Mac**, leave old-app removal unchecked and click **Renew only**. This leaves the TV app in place.
 
 The Mac asks LG for an extension when you enable renewal. After success, a background helper checks at login and daily at 12:15 local time. It requests another extension after seven days and retries on later checks if needed. One macOS user can manage one TV.
 
@@ -61,23 +62,23 @@ The helper contacts LG directly using the [webOS Dev Manager approach](https://g
 
 ## Pick a Home icon
 
-Choose one during installation. **Eclipse** is the default. Mac installer **1.4.1** adds **Ribbon**. All seven use the same player and TV app ID (`local.gfn.c9test`). Only the selected package goes to the TV.
+Choose one during installation. **Eclipse** is the default. The Mac installer remembers the last successful choice. All seven use the same player and TV app ID (`local.gfn.c9test`). Only the selected package goes to the TV.
 
 | | TV Home icon | Package for manual installation |
 | --- | --- | --- |
-| ![Eclipse](../tv/icons/eclipse/80.png) | **Eclipse (default)** | `build/local.gfn.c9test_1.4.7_arm.ipk` |
-| ![Green G](../tv/icons/swirl/80.png) | Green G | `build/swirl/local.gfn.c9test_1.4.7_arm.ipk` |
-| ![Sunset](../tv/icons/sunset/80.png) | Sunset | `build/sunset/local.gfn.c9test_1.4.7_arm.ipk` |
-| ![Orbit](../tv/icons/orbit/80.png) | Orbit | `build/orbit/local.gfn.c9test_1.4.7_arm.ipk` |
-| ![Folded G](../tv/icons/fold/80.png) | Folded G | `build/fold/local.gfn.c9test_1.4.7_arm.ipk` |
-| ![Racing](../tv/icons/racing/80.png) | Racing | `build/racing/local.gfn.c9test_1.4.7_arm.ipk` |
-| ![Ribbon](../tv/icons/ribbon/80.png) | Ribbon | `build/ribbon/local.gfn.c9test_1.4.7_arm.ipk` |
+| ![Eclipse](../tv/icons/eclipse/80.png) | **Eclipse (default)** | `build/local.gfn.c9test_1.4.8_arm.ipk` |
+| ![Green G](../tv/icons/swirl/80.png) | Green G | `build/swirl/local.gfn.c9test_1.4.8_arm.ipk` |
+| ![Sunset](../tv/icons/sunset/80.png) | Sunset | `build/sunset/local.gfn.c9test_1.4.8_arm.ipk` |
+| ![Orbit](../tv/icons/orbit/80.png) | Orbit | `build/orbit/local.gfn.c9test_1.4.8_arm.ipk` |
+| ![Folded G](../tv/icons/fold/80.png) | Folded G | `build/fold/local.gfn.c9test_1.4.8_arm.ipk` |
+| ![Racing](../tv/icons/racing/80.png) | Racing | `build/racing/local.gfn.c9test_1.4.8_arm.ipk` |
+| ![Ribbon](../tv/icons/ribbon/80.png) | Ribbon | `build/ribbon/local.gfn.c9test_1.4.8_arm.ipk` |
 
 ### Update or switch icons
 
 Close any running game. To change the icon, reconnect, choose a design and select **Install and open**. The Mac remembers the last successful selection. To update the player, [build the latest source](build-tv.md#build) and repeat the installation. Automatic player updates are disabled.
 
-Version 1.4.7 uses the same ID as 1.4.4 through 1.4.6. It updates in place. All seven icon choices contain the same 1.4.7 player.
+Version 1.4.8 uses the same ID as 1.4.4 through 1.4.7. It updates in place. All seven icon choices contain the same 1.4.8 player.
 
 The original **GFN webOS (dev)** app has its own ID and data. If detected, the installer offers to remove only `io.github.gfnwebos` version 0.2.0 after the TV accepts the new app’s launch request. Sign out of the old account first. Uninstalling an app can leave data outside its installation directory.
 
@@ -85,6 +86,6 @@ The original **GFN webOS (dev)** app has its own ID and data. If detected, the i
 
 - **Pairing.** With **Remember this TV in Keychain** enabled by default, the Mac saves one IP address and passphrase after a successful connection. Changing the IP clears the auto-filled passphrase. **Forget TV** clears the saved pair. Turning off the checkbox also prevents future saving. Neither stops renewal.
 - **Renewal.** The helper stores a separate LG session token in the login Keychain. Its files are in `~/Library/Application Support/GFNWebOSCompanion/` and `~/Library/LaunchAgents/local.gfnweboscompanion.renewal.plist`.
-- **Sign-in.** Verify the NVIDIA sign-in page on your phone. The TV stores game-service sign-in data. Sign out before giving the TV away. The installer cleans up temporary connection files on normal completion, timeout or exit.
+- **Sign-in.** Verify the NVIDIA sign-in page on your phone. The TV stores game-service sign-in data. Sign out before giving the TV away. The installer removes temporary connection files after setup, on timeout or on exit.
 
 Keep passphrases, session tokens, personal logs and sign-in codes private.
