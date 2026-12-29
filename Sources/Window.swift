@@ -18,7 +18,7 @@ enum Step { case pair, review, done }
     @Published var details = ""
     @Published var stage = Step.pair
     @Published var opened = false
-    @Published var artwork = LauncherIcon(rawValue: installerDefaults?.string(forKey:"launcherIconV2") ?? "") ?? .eclipse
+    @Published var artwork = LauncherIcon.preferred(installerDefaults?.string(forKey:"launcherIconV2"))
     @Published var hasOriginal = false
     @Published var removeOld = false
     @Published var renew = false

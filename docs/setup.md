@@ -6,7 +6,7 @@
 
 Use this route on **Windows, Linux or Mac**. You only need the computer for setup and updates. You can enable **Renew on launch** on the TV. The optional weekly Mac backup requires GFN Installer.
 
-1. [Download GFN-webOS.ipk](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS.ipk) or [pick a different icon](#pick-a-home-icon). Save one file and leave it unopened.
+1. [Download GFN-webOS.ipk](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS.ipk) and leave it unopened. This package uses the **Ribbon** icon.
 2. Install [webOS Dev Manager](https://github.com/webosbrew/dev-manager-desktop#download) for your computer. On Windows 10 or later, choose the x64 MSI for most PCs. On Debian or Ubuntu, use the matching `.deb`. Other Linux distributions can use the AppImage. On macOS, use the universal DMG.
 3. Connect the computer and TV to the same home network. On the TV, install **Developer Mode** from LG Apps, sign in, enable **Dev Mode Status** and let the TV restart. Reopen Developer Mode and enable **Key Server**.
 4. In Dev Manager, add the TV using **Developer Mode**. Enter the TV’s IP address and passphrase. Under **Apps → Install**, select the downloaded `.ipk`.
@@ -66,21 +66,15 @@ The helper contacts LG directly using the [webOS Dev Manager approach](https://g
 
 ## Pick a Home icon
 
-Choose one during installation. **Eclipse** is the default. The Mac installer remembers the last successful choice. All seven use the same player and TV app ID (`local.gfn.c9test`). Only the selected package goes to the TV.
+The TV download uses **Ribbon**. In [GFN Installer](../README.md#1-choose-your-download) 1.4.7 on Mac, choose **Ribbon** at the right of the row to match it, or pick any of the seven designs. The installer remembers your last successful choice and sends only that package to the TV.
 
-| | TV Home icon | Download one TV package |
-| --- | --- | --- |
-| ![Eclipse](../tv/icons/eclipse/80.png) | **Eclipse (default)** | [GFN-webOS.ipk](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS.ipk) |
-| ![Green G](../tv/icons/swirl/80.png) | Green G | [GFN-webOS-swirl.ipk](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS-swirl.ipk) |
-| ![Sunset](../tv/icons/sunset/80.png) | Sunset | [GFN-webOS-sunset.ipk](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS-sunset.ipk) |
-| ![Orbit](../tv/icons/orbit/80.png) | Orbit | [GFN-webOS-orbit.ipk](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS-orbit.ipk) |
-| ![Folded G](../tv/icons/fold/80.png) | Folded G | [GFN-webOS-fold.ipk](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS-fold.ipk) |
-| ![Racing](../tv/icons/racing/80.png) | Racing | [GFN-webOS-racing.ipk](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS-racing.ipk) |
-| ![Ribbon](../tv/icons/ribbon/80.png) | Ribbon | [GFN-webOS-ribbon.ipk](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS-ribbon.ipk) |
+| Eclipse | Green G | Sunset | Orbit | Folded G | Racing | **Ribbon** |
+| --- | --- | --- | --- | --- | --- | --- |
+| ![Eclipse](../tv/icons/eclipse/80.png) | ![Green G](../tv/icons/swirl/80.png) | ![Sunset](../tv/icons/sunset/80.png) | ![Orbit](../tv/icons/orbit/80.png) | ![Folded G](../tv/icons/fold/80.png) | ![Racing](../tv/icons/racing/80.png) | ![Ribbon](../tv/icons/ribbon/80.png) |
 
 ### Update or switch icons
 
-Close any running game. In Dev Manager, install the new IPK from the table above. With GFN Installer, use the [latest installer](../README.md#1-choose-your-download), reconnect, choose a design and select **Install and open**. Automatic player updates are disabled.
+Close any running game. In Dev Manager, [install the latest TV package](#install-with-webos-dev-manager) to use Ribbon. To keep a different design, reconnect with GFN Installer, choose the icon and select **Install and open**. Automatic player updates are disabled.
 
 Version 1.4.11 updates versions 1.4.4 through 1.4.10 in place. The new name on TV Home is **GFN**. The internal ID stays the same to preserve your existing installation.
 

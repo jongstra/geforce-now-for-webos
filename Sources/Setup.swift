@@ -26,6 +26,11 @@ func digest(_ url: URL) throws -> String {
 
 enum LauncherIcon: String, CaseIterable, Sendable {
     case eclipse, swirl, sunset, orbit, fold, racing, ribbon
+    static let defaultChoice = LauncherIcon.ribbon
+    static func preferred(_ saved: String?) -> LauncherIcon {
+        saved.flatMap { LauncherIcon(rawValue: $0) } ?? defaultChoice
+    }
+
     var title: String {
         switch self {
         case .eclipse: return "Eclipse"
@@ -223,7 +228,7 @@ final class TVSession: Sendable {
         let output = try? cli("install",["-d","lgc9","-r","io.github.gfnwebos"],timeout:30,error:"Could not remove the earlier app.")
         return output?.contains("Removed package io.github.gfnwebos") == true
     }
-    func install(icon: LauncherIcon = .eclipse) throws {
+    func install(icon: LauncherIcon = .defaultChoice) throws {
         let package = base.appendingPathComponent(icon.directory + filename)
         guard try digest(package) == icon.digest else { throw SetupFailure("The TV package failed its integrity check. Installation stopped.") }
         let err = "Installation was not confirmed. Check TV Home for GFN before retrying. Make sure Developer Mode has time left and the TV has free space."

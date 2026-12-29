@@ -141,6 +141,11 @@ private func scheduler(_ root: URL, _ received: String) throws {
     try validation()
     try await TVSession.checkKeyServer(fixture)
     let pairing = Wizard(testRoot:root)
+    try require(pairing.artwork == .ribbon, "Ribbon should be selected on first use")
+    try require(LauncherIcon.preferred("unknown") == .ribbon, "Unknown saved icon should fall back to Ribbon")
+    for icon in LauncherIcon.allCases {
+        try require(LauncherIcon.preferred(icon.rawValue) == icon, "Lost saved icon \(icon.title)")
+    }
     let first = try TVPairing(address:"192.168.1.34",passphrase:"Ab3Xy9")
     try pairing.rememberConnectedTV(first)
     pairing.windowClosed()
@@ -224,7 +229,7 @@ private func scheduler(_ root: URL, _ received: String) throws {
     try require(received == token, "Session token read")
     try scheduler(root, received)
 
-    let file = session.base.appendingPathComponent(session.filename)
+    let file = session.base.appendingPathComponent(LauncherIcon.ribbon.directory + session.filename)
     let original = try Data(contentsOf:file)
     try Data("changed".utf8).write(to:file)
     try expectFailure("Changed TV package") { try session.install() }
@@ -238,7 +243,7 @@ private func scheduler(_ root: URL, _ received: String) throws {
     let choices = LauncherIcon.allCases
     try require(choices == [.eclipse, .swirl, .sunset, .orbit, .fold, .racing, .ribbon],
                 "Expected Eclipse first, with Ribbon as the seventh option")
-    for icon in choices.dropFirst() {
+    for icon in choices where icon != .ribbon {
         let alternate = session.base.appendingPathComponent(icon.directory + session.filename)
         let variant = try Data(contentsOf:alternate)
         try original.write(to:alternate)

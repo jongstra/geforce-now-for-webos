@@ -29,9 +29,10 @@ Keep Node.js installed for future TV connections. The Mac app is signed locally.
 
 ## Packages
 
-The default package is `build/local.gfn.c9test_1.4.11_arm.ipk` (Eclipse).
-The [other six icons](setup.md#pick-a-home-icon) have separate packages in
-subdirectories of `build/`. Keep all seven in place to build the Mac installer.
+The public TV download comes from `build/ribbon/local.gfn.c9test_1.4.11_arm.ipk`.
+The Eclipse package sits directly in `build/`. Each [other icon](setup.md#pick-a-home-icon)
+has its own subdirectory. Keep all seven in place to build the Mac installer.
+New builds select Ribbon on first use and honor a previously saved choice.
 The packaging step adds the artwork and updates the metadata around the same
 1.4.11 player. All seven packages share the C9 app ID, so the upstream client can
 stay installed alongside it. You can build without a TV or account credentials.
@@ -53,7 +54,7 @@ The TV build runs the package comparison automatically. To run the Rust tests, a
 
 After building and testing, run `./scripts/package-mac.sh`. It checks the signature, creates `build/GFN-Installer-macOS.zip`, extracts it to verify the app and writes a SHA-256 checksum. The script runs locally. Leave the app, packages and ZIP in the ignored `build/` folder.
 
-For a public release, tag the exact source commit used to build the app. Run `./scripts/package-release.sh` to collect the verified ZIP, seven individually downloadable TV packages, matching TV source and `SHA256SUMS.txt` in a new directory under `build/`. Attach the contents to that tag’s [GitHub Release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository). Include the Mac requirements and the local signing status in the release notes. Keep the ZIP name unchanged and mark the new version as latest. Once published, the [stable installer link](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-Installer-macOS.zip) follows that release.
+For a public release, tag the exact source commit used to build the app. Run `./scripts/package-release.sh` to stage the verified Mac ZIP, the bundled Ribbon package as `GFN-webOS.ipk`, matching TV source and `SHA256SUMS.txt` in a new directory under `build/`. Attach those four files to that tag’s [GitHub Release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository). Include the Mac requirements and local signing status in the release notes. Keep the filenames for the ZIP, IPK and checksums unchanged so download links follow the latest release.
 
 Check the download and checksum before retiring the previous installer asset where permitted. Keep the source tags intact. This updates the download without rewriting Git history.
 

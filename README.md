@@ -1,4 +1,4 @@
-<img src="tv/icons/eclipse/130.png" alt="Eclipse" width="82" align="right">
+<img src="tv/icons/ribbon/130.png" alt="Ribbon" width="82" align="right">
 
 # GFN for webOS
 
@@ -31,7 +31,9 @@ You’ll need an LG developer account, a GeForce NOW account and a controller. C
 | Windows 10+, Linux or Mac | [**GFN for the TV**](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS.ipk) · 8.8 MB | [Use webOS Dev Manager](docs/setup.md#install-with-webos-dev-manager). No Node.js needed. |
 | Apple silicon Mac with macOS 15+ and Node.js 22+ | [**GFN Installer**](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-Installer-macOS.zip) · 70 MB | Unzip, open **GFN Installer** and follow step 2. Includes optional weekly Mac renewal. |
 
-Both paths install the same player with [seven icon choices](docs/setup.md#pick-a-home-icon) and renewal on launch. The Mac installer is locally signed and has no Apple notarization. [Release notes and checksums](https://github.com/jongstra/geforce-now-for-webos/releases/latest)
+Both downloads install the same player with optional renewal on launch. The TV download uses **Ribbon**. GFN Installer 1.4.7 offers [seven icons](docs/setup.md#pick-a-home-icon). Choose **Ribbon** to match the TV download.
+
+The Mac installer is locally signed and has no Apple notarization. [Release notes and checksums](https://github.com/jongstra/geforce-now-for-webos/releases/latest)
 
 <details>
 <summary>Build from source</summary>
