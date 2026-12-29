@@ -46,7 +46,7 @@ struct PairingStore {
         var status = SecItemUpdate(item as CFDictionary, changes as CFDictionary)
         if status == errSecItemNotFound {
             var addition = item
-            addition[kSecAttrLabel as String] = "GFN C9 Installer — TV pairing"
+            addition[kSecAttrLabel as String] = "GFN Installer — TV pairing"
             addition[kSecValueData as String] = data
             status = SecItemAdd(addition as CFDictionary, nil)
         }

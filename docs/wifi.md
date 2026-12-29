@@ -1,6 +1,6 @@
 # Picture settings and Wi-Fi troubleshooting
 
-Start with **Balanced**. Open **Settings → Picture → C9 preset** in GFN C9 Test. Changes take effect when you start a new game session. Press **Red** on the LG remote during a game to show or hide stats. The **Stream** line shows the resolution you actually received.
+Start with **Balanced**. Open **Settings → Picture → C9 preset** in GFN. Changes take effect when you start a new game session. Press **Red** on the LG remote during a game to show or hide stats. The **Stream** line shows the resolution you actually received.
 
 ## Pick a preset
 

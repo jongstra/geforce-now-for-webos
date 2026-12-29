@@ -12,7 +12,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = "local.gfn.c9test"
-VERSION = "1.4.8"
+VERSION = "1.4.9"
 DIR = f"usr/palm/applications/{APP}"
 PKG = f"usr/palm/packages/{APP}/packageinfo.json"
 COLORS = {
@@ -38,10 +38,10 @@ def build(source_root, ipk, out):
     control = contents(ipk, "control.tar.gz")["control"][0].decode()
     info = json.loads(original[f"{DIR}/appinfo.json"][0])
     package = json.loads(original[PKG][0])
-    if ((info["id"], info["version"], info["main"]) != (APP, VERSION, "gfn-app") or
-            (package["id"], package["app"], package["version"]) != (APP, APP, VERSION) or
+    if ((info["id"], info["version"], info["title"], info["main"]) != (APP, VERSION, "GFN", "gfn-app") or
+            (package["id"], package["app"], package["version"], package["loc_name"]) != (APP, APP, VERSION, "GFN") or
             f"Version: {VERSION}" not in control.splitlines()):
-        raise ValueError(f"Expected the C9 {VERSION} player")
+        raise ValueError(f"Expected the GFN {VERSION} player")
     keep = {key: pair for key, pair in original.items()
             if key not in {f"{DIR}/appinfo.json", f"{DIR}/icon.png", f"{DIR}/largeIcon.png"}}
     for executable in ("gfn-app", "opennow-core"):

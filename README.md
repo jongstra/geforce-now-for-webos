@@ -1,10 +1,10 @@
 <img src="tv/icons/eclipse/130.png" alt="Eclipse" width="82" align="right">
 
-# GeForce NOW on LG webOS TVs
+# GFN for webOS
 
-**GFN C9 Test** streams games directly to your LG TV. Once installed, you can play with your computer off. No HDMI cable or firmware change needed.
+**Unofficial GeForce NOW client for LG TVs.** Stream games directly to the TV with your computer off. No HDMI cable or firmware change needed.
 
-This unofficial app is independent of NVIDIA and LG.
+This community project builds on [GFNwebOS](https://github.com/Maurxp/GFNwebOS) and OpenNOW. It is independent of NVIDIA and LG. Check [NVIDIA’s service terms](https://www.nvidia.com/en-eu/geforce-now/terms-of-use/) and supported devices before using it.
 
 ## Will it work on my TV?
 
@@ -24,27 +24,31 @@ For 2020 and newer TVs, first check whether [LG offers the official app](https:/
 
 You’ll need an LG developer account, a GeForce NOW account and a controller. Connect your computer and TV to the same home network.
 
-**Windows** — If you already have the TV package (`.ipk`), follow the [Windows instructions](docs/setup.md#install-from-windows). Building the package requires a Mac.
+**Windows** — [Install the TV package with webOS Dev Manager](docs/setup.md#install-from-windows). You can extract it from the same ZIP.
 
 ### 1. Get the Mac installer
 
-Use an **Apple silicon Mac** with **macOS 15+** and **Node.js 22+**. When a build is available in [Releases](https://github.com/jongstra/geforce-now-for-lg-c9-tv/releases), [download the installer ZIP](https://github.com/jongstra/geforce-now-for-lg-c9-tv/releases/latest/download/GFN-C9-Installer-macOS.zip), unzip it and open **GFN C9 Installer**. Continue to step 2. The app is signed locally and has no Apple notarization.
+Use an **Apple silicon Mac** with **macOS 15+** and **Node.js 22+**.
+
+[**Download GFN Installer**](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-Installer-macOS.zip) · [Release notes and checksum](https://github.com/jongstra/geforce-now-for-webos/releases/latest)
+
+Unzip the file and open **GFN Installer**. The app is locally signed and has no Apple notarization. If you prefer, build it from source below.
 
 <details>
-<summary>Build from source if there’s no ZIP or you prefer to compile it yourself</summary>
+<summary>Build from source</summary>
 
 [Install the build tools](docs/build-tv.md#set-up-the-mac) once, then paste this into Terminal. Allow several minutes.
 
 ```sh
-git clone --depth 1 https://github.com/jongstra/geforce-now-for-lg-c9-tv.git &&
-cd geforce-now-for-lg-c9-tv &&
+git clone --depth 1 https://github.com/jongstra/geforce-now-for-webos.git &&
+cd geforce-now-for-webos &&
 rustup toolchain install nightly-2026-10-08 --profile minimal --component rust-src &&
 ./scripts/build-tv.sh &&
 ./scripts/build-mac.sh &&
-open "build/GFN C9 Installer.app"
+open "build/GFN Installer.app"
 ```
 
-To reopen the installer, double-click `build/GFN C9 Installer.app` in Finder.
+To reopen the installer, double-click `build/GFN Installer.app` in Finder.
 
 </details>
 
@@ -57,7 +61,7 @@ To reopen the installer, double-click `build/GFN C9 Installer.app` in Finder.
 
 ### 3. Start a game
 
-In **GFN C9 Test**, sign in with NVIDIA. Open **Controllers**, put your controller in pairing mode and select it. Choose **Settings → Picture → C9 preset → Balanced** for your first game.
+In **GFN**, sign in with NVIDIA. Open **Controllers**, put your controller in pairing mode and select it. Choose **Settings → Picture → C9 preset → Balanced** for your first game.
 
 Press **Red** on the LG remote during play to check resolution and frame rate. [Picture settings and Wi-Fi help](docs/wifi.md)
 

@@ -5,7 +5,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 work="$root/build/tv"
 patch="$root/tv/c9.patch"
-package=local.gfn.c9test_1.4.8_arm.ipk
+package=local.gfn.c9test_1.4.9_arm.ipk
 upstream=${GFN_UPSTREAM:-https://github.com/Maurxp/GFNwebOS.git}
 revision=4d1bc2f1867cb258a0b4cb475185c95cb945ecf9
 export WEBOS_RUST_TOOLCHAIN=nightly-2026-10-08

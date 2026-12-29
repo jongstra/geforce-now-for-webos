@@ -1,4 +1,4 @@
-# Build GFN C9 Test
+# Build GFN
 
 [Quick start](../README.md#install-and-play) · [Test the build](#test-the-build) · [Licenses](#credits-and-licensing)
 
@@ -22,27 +22,27 @@ If you already have the source, open Terminal in its top-level folder. To update
 rustup toolchain install nightly-2026-10-08 --profile minimal --component rust-src
 ./scripts/build-tv.sh
 ./scripts/build-mac.sh
-open "build/GFN C9 Installer.app"
+open "build/GFN Installer.app"
 ```
 
 Keep Node.js installed for future TV connections. The Mac app is signed locally. [Continue with the TV](../README.md#2-connect-and-install).
 
 ## Packages
 
-The default package is `build/local.gfn.c9test_1.4.8_arm.ipk` (Eclipse).
+The default package is `build/local.gfn.c9test_1.4.9_arm.ipk` (Eclipse).
 The [other six icons](setup.md#pick-a-home-icon) have separate packages in
 subdirectories of `build/`. Keep all seven in place to build the Mac installer.
 The packaging step adds the artwork and updates the metadata around the same
-1.4.8 player. All seven packages share the C9 app ID, so the upstream client can
+1.4.9 player. All seven packages share the C9 app ID, so the upstream client can
 stay installed alongside it. You can build without a TV or account credentials.
 
-The TV build also writes `build/GFNwebOS-1.4.8-source.tar.gz` with the patched player source. Keep it with the installer for the same release.
+The TV build also writes `build/GFNwebOS-1.4.9-source.tar.gz` with the patched player source. Keep it with the installer for the same release.
 
 ## Test the build
 
 Run `python3 Tests/check-icons.py` to verify the launcher images, metadata,
 file permissions, license files and matching executables across all seven packages.
-If you have the original 1.4.8 IPK before the icon step from the same build, you can pass its path as
+If you have the original 1.4.9 IPK before the icon step from the same build, you can pass its path as
 an argument to compare the player binaries against it.
 
 Run `./Tests/test.sh` after building the installer. The tests use loopback ports 9991 and 9922 and simulate the TV, credentials, Keychain and launch services. They do not measure gaming performance.
@@ -51,9 +51,9 @@ The TV build runs the package comparison automatically. To run the Rust tests, a
 
 ## Package the Mac installer
 
-After building and testing, run `./scripts/package-mac.sh`. It checks the signature, creates `build/GFN-C9-Installer-macOS.zip`, extracts it to verify the app and writes a SHA-256 checksum. The script runs locally. Leave the app, packages and ZIP in the ignored `build/` folder.
+After building and testing, run `./scripts/package-mac.sh`. It checks the signature, creates `build/GFN-Installer-macOS.zip`, extracts it to verify the app and writes a SHA-256 checksum. The script runs locally. Leave the app, packages and ZIP in the ignored `build/` folder.
 
-For a public release, tag the exact source commit used to build the app. Attach the ZIP, its `.sha256` file and the matching TV source to that tag’s [GitHub Release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository). Include the Mac requirements and the local signing status in the release notes. Keep the ZIP name unchanged and mark the new version as latest. Once published, the [stable installer link](https://github.com/jongstra/geforce-now-for-lg-c9-tv/releases/latest/download/GFN-C9-Installer-macOS.zip) follows that release.
+For a public release, tag the exact source commit used to build the app. Attach the ZIP, its `.sha256` file and the matching TV source to that tag’s [GitHub Release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository). Include the Mac requirements and the local signing status in the release notes. Keep the ZIP name unchanged and mark the new version as latest. Once published, the [stable installer link](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-Installer-macOS.zip) follows that release.
 
 Check the download and checksum before retiring the previous installer asset where permitted. Keep the source tags intact. This updates the download without rewriting Git history.
 
@@ -96,7 +96,13 @@ GFN_UPSTREAM=/path/to/GFNwebOS CARGO_NET_OFFLINE=true ./scripts/build-tv.sh
 
 ## Player changes
 
-The C9 changes were made on December 28–29, 2026. This repository applies [a source patch](../tv/c9.patch) to [Maurxp/GFNwebOS v1.4.3](https://github.com/Maurxp/GFNwebOS/tree/v1.4.3), which builds on [duffpl/gfn-webos](https://github.com/duffpl/gfn-webos) and OpenNOW. The versions 1.4.4 through 1.4.8 identify this project’s builds. Version 1.4.7 added opt-in TV renewal. Version 1.4.8 tries silent renewal at every full start and limits the visible fallback to once a week. The streaming code is unchanged.
+This project applies [a source patch](../tv/c9.patch) to [Maurxp/GFNwebOS v1.4.3](https://github.com/Maurxp/GFNwebOS/tree/v1.4.3), the native LG TV client. The original C9 changes were made on December 28–29, 2026.
+
+- [duffpl/gfn-webos](https://github.com/duffpl/gfn-webos) provides the underlying TV interface, input handling and hardware playback.
+- [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW), via [the webOS port](https://github.com/duffpl/OpenNOW), handles sign-in, library, queue, sessions and streaming.
+- The Mac installer uses [LG’s webOS CLI](../scripts/tools/NOTICE.md). Its optional backup follows [webOS Dev Manager’s renewal approach](https://github.com/webosbrew/dev-manager-desktop/blob/v1.99.22/src/app/info/renew-script/renew-script.sh.ts).
+
+The versions 1.4.4 through 1.4.9 identify this project’s builds. Version 1.4.7 added opt-in TV renewal. Version 1.4.8 added silent renewal on every full start and a weekly limit on opening Developer Mode. Version 1.4.9 updates the app names and preserves the existing app ID, renewal logic and streaming code.
 
 - The upstream player already uses hardware decoding, even video timestamps, prompt controller input, and attempts to pause Wi-Fi Direct discovery and switch to Game mode. It tries to restore those settings on normal exit. Firmware support varies. If interrupted, check the TV's picture mode and Screen Share settings.
 - This build reports discovery status, receive gaps, queue delays and audio underruns. It measures Starfish presentation at callback time, so callback processing delays no longer inflate that estimate.
@@ -108,6 +114,6 @@ The C9 changes were made on December 28–29, 2026. This repository applies [a s
 
 Copyright © 2026 Thomas Jongstra for the original project contributions. Upstream code and assets retain their respective notices.
 
-GeForce NOW is a trademark of NVIDIA. The seven launcher illustrations were generated for this community project and are included under the [MIT license](../LICENSE). They are independent artwork. See [NVIDIA’s brand guidelines](https://www.nvidia.com/en-us/about-nvidia/legal-info/logo-brand-usage/).
+NVIDIA and GeForce NOW are trademarks of NVIDIA Corporation. This independent project is not sponsored, endorsed or supported by NVIDIA or LG. The seven launcher illustrations were generated for this community project and are included under the [MIT license](../LICENSE). They are independent artwork. See [NVIDIA’s brand guidelines](https://www.nvidia.com/en-us/about-nvidia/legal-info/logo-brand-usage/).
 
 The original Mac helper, scripts, tests and documentation are [MIT licensed](../LICENSE), except for the [LG CLI material](../scripts/tools/NOTICE.md). The TV patch and resulting client follow the upstream [GPL-3.0-or-later license](../tv/COPYING). Modified files under the vendored OpenNOW directory also retain [OpenNOW's MIT notice](../tv/OpenNOW-LICENSE). Upstream third-party licenses are bundled in the TV package.

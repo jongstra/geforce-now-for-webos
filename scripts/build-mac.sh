@@ -5,7 +5,7 @@ umask 077
 export COPYFILE_DISABLE=1
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 dir="$root/build"
-name=local.gfn.c9test_1.4.8_arm.ipk
+name=local.gfn.c9test_1.4.9_arm.ipk
 ipk="${1:-$dir/$name}"
 tools="${2:-$dir/webOS-tools.tar.gz}"
 styles=(eclipse swirl sunset orbit fold racing ribbon)
@@ -13,7 +13,7 @@ mkdir -p "$dir"
 if [[ ! -s "$tools" ]]; then "$root/scripts/prepare-tools.sh" "$tools"; fi
 stage="$(mktemp -d "$dir/.mac.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-app="$stage/GFN C9 Installer.app"
+app="$stage/GFN Installer.app"
 res="$app/Contents/Resources"
 mkdir -p "$res" "$app/Contents/MacOS" "$app/Contents/Helpers"
 cp "$root/LICENSE" "$res/Installer-LICENSE.txt"
@@ -44,7 +44,7 @@ console.log('    static let node =', JSON.stringify(process.execPath))
 console.log('    static let iconDigests: [LauncherIcon: String] = [')
 for (const art of styles) {
     const app = JSON.parse(fs.readFileSync(stage+'/'+art+'.json'))
-    if (app.id !== 'local.gfn.c9test' || app.version !== '1.4.8' || app.main !== 'gfn-app' ||
+    if (app.id !== 'local.gfn.c9test' || app.version !== '1.4.9' || app.title !== 'GFN' || app.main !== 'gfn-app' ||
         app.icon !== 'c9-'+art+'-80.png' || app.largeIcon !== 'c9-'+art+'-130.png' ||
         app.extraLargeIcon !== 'c9-'+art+'-256.png') throw Error('Wrong TV build for '+art)
     const file = art === 'eclipse' ? name : art+'/'+name
@@ -64,7 +64,7 @@ compiler=(swiftc -module-cache-path "$dir/modules" -parse-as-library -swift-vers
 codesign --force --sign - --timestamp=none "$app/Contents/Helpers/GFNRefresh"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
-dest="$dir/GFN C9 Installer.app"
+dest="$dir/GFN Installer.app"
 if [[ -e "$dest" ]]; then mv "$dest" "$stage/previous.app"; fi
 mv "$app" "$dest"
 echo "$dest"

@@ -5,7 +5,7 @@ set -euo pipefail
 umask 077
 here="$(cd "$(dirname "$0")" && pwd -P)"
 root="$(dirname "$here")"
-resources="${1:-$root/build/GFN C9 Installer.app/Contents/Resources}"
+resources="${1:-$root/build/GFN Installer.app/Contents/Resources}"
 info="$root/build/BuildInfo.swift"
 if [[ ! -s "$info" || ! -s "$resources/webOS-tools.tar.gz" ]]; then
     echo "Build the Mac installer before running Tests/test.sh." >&2

@@ -1,4 +1,4 @@
-# Which LG TVs can run GFN C9 Test?
+# Which LG TVs can run GFN?
 
 **The OLED55C9 is the only model with a confirmed gameplay test here.** Player 1.4.4 received and displayed 60 fps at 1920 × 1080 over Wi-Fi using H.265. Higher resolutions and other models still need testing.
 
@@ -49,6 +49,6 @@ LG reuses model names. For example, a [2016 C6](https://www.lg.com/us/tvs/lg-OLE
 
 ## Report a result
 
-Try **Balanced** in a game for a minute, then press **Red** on the LG remote. [Open a GitHub issue](https://github.com/jongstra/geforce-now-for-lg-c9-tv/issues/new) with the full model code, webOS and firmware versions, whether the app opened, the stream resolution and displayed fps, and how the audio and controller worked. Reports of failed launches are useful too.
+Try **Balanced** in a game for a minute, then press **Red** on the LG remote. [Open a GitHub issue](https://github.com/jongstra/geforce-now-for-webos/issues/new) with the full model code, webOS and firmware versions, whether the app opened, the stream resolution and displayed fps, and how the audio and controller worked. Reports of failed launches are useful too.
 
 Omit serial numbers, IP addresses, passphrases, sign-in codes and personal screenshots.

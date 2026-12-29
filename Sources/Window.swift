@@ -220,7 +220,7 @@ enum Step { case pair, review, done }
         let deadline = expiresAt
         let artwork = self.artwork
         let enroll = renew || renewOnly, erase = removeOld && hasOriginal, scheduler = schedule
-        status = renewOnly ? "Checking the session…" : "Sending GFN C9 Test to your TV…"
+        status = renewOnly ? "Checking the session…" : "Sending GFN to your TV…"
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 if !renewOnly {
@@ -314,9 +314,9 @@ struct SetupWindow: View {
     let project = URL(string:"https://github.com/Maurxp/GFNwebOS/blob/v1.4.3/docs/TECHNICAL-NOTES.md#wi-fi")!
     var title: String {
         switch model.stage {
-        case .pair: return "Connect to your LG C9"
-        case .review: return "Install GFN C9 Test"
-        case .done: return "GFN C9 Test is installed"
+        case .pair: return "Connect to your LG TV"
+        case .review: return "Install GFN"
+        case .done: return "GFN is installed"
         }
     }
     func item(_ icon: String, _ heading: String, _ body: String) -> some View {
@@ -362,7 +362,7 @@ struct SetupWindow: View {
             HStack(spacing: 15) {
                 iconPreview(model.artwork, side:55).accessibilityHidden(true)
                 VStack(alignment:.leading,spacing:3) {
-                    Text("GFN C9 TEST   /   WEBOS").font(.caption.weight(.bold)).tracking(1).foregroundStyle(.secondary)
+                    Text("UNOFFICIAL   /   LG WEBOS").font(.caption.weight(.bold)).tracking(1).foregroundStyle(.secondary)
                     Text(title).font(.system(size:23,weight:.bold))
                 }
             }
@@ -400,7 +400,7 @@ struct SetupWindow: View {
                             }
                         }
                     }
-                    item("shippingbox","GFN C9 Test  ·  1.4.8  ·  Unofficial","Sign-in is stored on the TV. Game mode and Wi-Fi Direct discovery may change during play. The app attempts to restore them on exit.")
+                    item("shippingbox","GFN  ·  1.4.9","Sign-in is stored on the TV. Game mode and Wi-Fi Direct discovery may change during play. The app attempts to restore them on exit.")
                     if model.hasOriginal {
                         Toggle("Remove GFN webOS 0.2.0 after the new app opens",isOn:$model.removeOld)
                     }
@@ -417,7 +417,7 @@ struct SetupWindow: View {
                 }.disabled(model.busy)
             } else {
                 VStack(alignment:.leading,spacing:12) {
-                    item("person.crop.circle", model.opened ? "Check GFN C9 Test on your TV" : "Open GFN C9 Test from TV Home","Verify the NVIDIA sign-in page on your phone. Turn off Key Server and leave Dev Mode Status on.")
+                    item("person.crop.circle", model.opened ? "Check GFN on your TV" : "Open GFN from TV Home","Verify the NVIDIA sign-in page on your phone. Turn off Key Server and leave Dev Mode Status on.")
                     item("clock.arrow.circlepath","Renew Developer Mode on the TV","In GFN Settings → General, enable Renew on launch. GFN tries silently at each full start. Developer Mode may open once a week if needed.")
                     item("gamecontroller","Connect your Xbox controller","Open Controllers. Hold Pair until the Xbox logo flashes rapidly, then select your controller.")
                     item("play.rectangle","Start with Balanced  ·  1080p60","Press the red button for stats. If audio skips, check Peak packet gap and Wi-Fi Direct.")
@@ -483,7 +483,7 @@ struct SetupWindow: View {
         .onChange(of:model.busy) { _, value in
             NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain })?.standardWindowButton(.closeButton)?.isEnabled = !value
         }
-        .alert("GFN C9 Installer",isPresented:Binding(get:{ !model.problem.isEmpty },set:{ if !$0 { model.problem = "" } })) {
+        .alert("GFN Installer",isPresented:Binding(get:{ !model.problem.isEmpty },set:{ if !$0 { model.problem = "" } })) {
             Button("OK") { model.problem = "" }
         } message: { Text(model.problem) }
     }
@@ -492,7 +492,7 @@ struct SetupWindow: View {
 @main struct SetupApp: App {
     @NSApplicationDelegateAdaptor(Delegate.self) var delegate
     var body: some Scene {
-        Window("GFN C9 Installer",id:"main") { SetupWindow(model:Wizard.shared) }
+        Window("GFN Installer",id:"main") { SetupWindow(model:Wizard.shared) }
             .windowResizability(.contentSize)
             .restorationBehavior(.disabled)
     }

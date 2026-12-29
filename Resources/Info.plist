@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>GFN C9 Installer</string>
+	<string>GFN Installer</string>
 	<key>CFBundleExecutable</key>
 	<string>C9Setup</string>
 	<key>CFBundleIconFile</key>
@@ -13,18 +13,18 @@
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Thomas Jongstra</string>
 	<key>CFBundleName</key>
-	<string>GFN C9 Installer</string>
+	<string>GFN Installer</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.4.2</string>
+	<string>1.4.3</string>
 	<key>CFBundleVersion</key>
-	<string>8</string>
+	<string>9</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Connect to the LG TV you specify to check its software and install GFN C9 Test when you choose Install.</string>
+	<string>Connect to your LG TV to check its software and install GFN when you choose Install and open.</string>
 </dict>
 </plist>

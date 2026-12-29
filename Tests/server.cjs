@@ -81,7 +81,7 @@ function fakeResponse(accept,reject,info){
   if(op.includes('/dev/listApps ')) {
     const apps = [];
     if (legacyInstalled) apps.push({id:original,visible:true,version:'0.2.0',type:'native',title:'GFN webOS (dev)'});
-    if (installed) apps.push({id,visible:true,version:'1.4.8',type:'native',title:'GFN C9 Test'});
+    if (installed) apps.push({id,visible:true,version:'1.4.9',type:'native',title:'GFN'});
     apps.push({id:original+'.other',visible:true,version:'0.2.0',type:'native',title:'Another app'});
     return done({returnValue:true,apps});
   }

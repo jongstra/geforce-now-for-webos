@@ -4,12 +4,12 @@
 
 ## Install from Windows
 
-Windows 10 and 11 can install a prebuilt TV package. The build scripts and the optional weekly helper require macOS. Obtain a trusted `local.gfn.c9test_1.4.8_arm.ipk` from someone who built this source. The GitHub source ZIP cannot be installed on a TV.
+On Windows 10 or 11, [download the installer ZIP](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-Installer-macOS.zip) and select **Extract All**. Open the extracted folder `GFN Installer.app/Contents/Resources/`. Use the `.ipk` there for Eclipse or the one in a [design subfolder](#pick-a-home-icon) such as `ribbon/`. The installer and optional weekly backup run on macOS only.
 
 1. Download [webOS Dev Manager for Windows](https://github.com/webosbrew/dev-manager-desktop#download). Use the x64 MSI on a typical Intel or AMD PC.
 2. Connect the PC and TV to the same home network. Open LG’s **Developer Mode** app on the TV, sign in, enable **Dev Mode Status** and let the TV restart. Reopen Developer Mode and enable **Key Server**.
 3. In Dev Manager add the TV in **Developer Mode** using its IP address and passphrase. Under **Apps**, click **Install** and select the IPK. Keep **Dev Mode Status** on and turn off **Key Server** after installation.
-4. Open **GFN C9 Test** on the TV, [pair a controller](../README.md#3-start-a-game) and [choose a renewal method](#keep-developer-mode-active). The PC can be off during play.
+4. Open **GFN** on the TV, [pair a controller](../README.md#3-start-a-game) and [choose a renewal method](#keep-developer-mode-active). The PC can be off during play.
 
 ## Troubleshooting
 
@@ -20,7 +20,7 @@ Windows 10 and 11 can install a prebuilt TV package. The build scripts and the o
 
 ### Controller missing?
 
-In **GFN C9 Test**, open **Controllers**. On a Bluetooth Xbox controller, hold the Pair button until the Xbox logo flashes quickly, then select the controller on screen. If it fails to reconnect after a full restart, try pairing it again here.
+In **GFN**, open **Controllers**. On a Bluetooth Xbox controller, hold the Pair button until the Xbox logo flashes quickly, then select the controller on screen. If it fails to reconnect after a full restart, try pairing it again here.
 
 ## Keep Developer Mode active
 
@@ -29,7 +29,7 @@ Open **Developer Mode** on the TV and check **Remain Session**. A full 1,000 hou
 | Method | When to use it |
 | --- | --- |
 | **Manual** | Press **Extend** in LG Developer Mode while online, before time runs out. A 30-day reminder gives a buffer for a 1,000-hour session. |
-| **TV launch check** (experimental) | If you open GFN regularly, turn on **Settings → General → Renew on launch** in GFN C9 Test. No computer needed. |
+| **TV launch check** (experimental) | If you open GFN regularly, turn on **Settings → General → Renew on launch** in GFN. No computer needed. |
 | **Weekly Mac backup** | Useful for long breaks. After **Connect**, check **Renew Developer Mode weekly from this Mac**. After installation, choose **Enable weekly Mac renewal** on the Done screen. |
 
 **If time runs out**, LG no longer lets you extend that session. The next reboot disables Developer Mode and removes apps installed through it. Re-enable Developer Mode, restart the TV, enable Key Server, reconnect and reinstall. Set up renewal again. LG also lists ten TV reboots without network access as a reason Developer Mode turns off. [LG’s session rules](https://webostv.developer.lge.com/develop/getting-started/developer-mode-app)
@@ -68,19 +68,19 @@ Choose one during installation. **Eclipse** is the default. The Mac installer re
 
 | | TV Home icon | Package for manual installation |
 | --- | --- | --- |
-| ![Eclipse](../tv/icons/eclipse/80.png) | **Eclipse (default)** | `build/local.gfn.c9test_1.4.8_arm.ipk` |
-| ![Green G](../tv/icons/swirl/80.png) | Green G | `build/swirl/local.gfn.c9test_1.4.8_arm.ipk` |
-| ![Sunset](../tv/icons/sunset/80.png) | Sunset | `build/sunset/local.gfn.c9test_1.4.8_arm.ipk` |
-| ![Orbit](../tv/icons/orbit/80.png) | Orbit | `build/orbit/local.gfn.c9test_1.4.8_arm.ipk` |
-| ![Folded G](../tv/icons/fold/80.png) | Folded G | `build/fold/local.gfn.c9test_1.4.8_arm.ipk` |
-| ![Racing](../tv/icons/racing/80.png) | Racing | `build/racing/local.gfn.c9test_1.4.8_arm.ipk` |
-| ![Ribbon](../tv/icons/ribbon/80.png) | Ribbon | `build/ribbon/local.gfn.c9test_1.4.8_arm.ipk` |
+| ![Eclipse](../tv/icons/eclipse/80.png) | **Eclipse (default)** | `build/local.gfn.c9test_1.4.9_arm.ipk` |
+| ![Green G](../tv/icons/swirl/80.png) | Green G | `build/swirl/local.gfn.c9test_1.4.9_arm.ipk` |
+| ![Sunset](../tv/icons/sunset/80.png) | Sunset | `build/sunset/local.gfn.c9test_1.4.9_arm.ipk` |
+| ![Orbit](../tv/icons/orbit/80.png) | Orbit | `build/orbit/local.gfn.c9test_1.4.9_arm.ipk` |
+| ![Folded G](../tv/icons/fold/80.png) | Folded G | `build/fold/local.gfn.c9test_1.4.9_arm.ipk` |
+| ![Racing](../tv/icons/racing/80.png) | Racing | `build/racing/local.gfn.c9test_1.4.9_arm.ipk` |
+| ![Ribbon](../tv/icons/ribbon/80.png) | Ribbon | `build/ribbon/local.gfn.c9test_1.4.9_arm.ipk` |
 
 ### Update or switch icons
 
 Close any running game. To change the icon, reconnect, choose a design and select **Install and open**. The Mac remembers the last successful selection. To update the player, [build the latest source](build-tv.md#build) and repeat the installation. Automatic player updates are disabled.
 
-Version 1.4.8 uses the same ID as 1.4.4 through 1.4.7. It updates in place. All seven icon choices contain the same 1.4.8 player.
+Version 1.4.9 updates versions 1.4.4 through 1.4.8 in place. The new name on TV Home is **GFN**. The internal ID stays the same to preserve your existing installation.
 
 The original **GFN webOS (dev)** app has its own ID and data. If detected, the installer offers to remove only `io.github.gfnwebos` version 0.2.0 after the TV accepts the new app’s launch request. Sign out of the old account first. Uninstalling an app can leave data outside its installation directory.
 

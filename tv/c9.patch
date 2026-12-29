@@ -562,7 +562,7 @@ index 0000000..7ca4286
 +    }
 +}
 diff --git a/crates/gfn-app/src/ui/mod.rs b/crates/gfn-app/src/ui/mod.rs
-index 6cf9bc6..a36a66c 100644
+index 6cf9bc6..d9d9fac 100644
 --- a/crates/gfn-app/src/ui/mod.rs
 +++ b/crates/gfn-app/src/ui/mod.rs
 @@ -25,6 +25,7 @@ use crate::session::{self, Profile, Stats, Takeover};
@@ -794,7 +794,7 @@ index 6cf9bc6..a36a66c 100644
  
  fn brand(p: &mut Painter, window: &mut Window) {
 -    p.text(window, "GeForce NOW", MARGIN, 64.0, 48.0, TEXT, true, Align::Left);
-+    p.text(window, "GFN C9 Test", MARGIN, 64.0, 48.0, TEXT, true, Align::Left);
++    p.text(window, "GFN · Unofficial client", MARGIN, 64.0, 48.0, TEXT, true, Align::Left);
  }
  
  /// How to reach the menu during a stream, for the device in hand. Statistics and the keyboard are
@@ -1918,24 +1918,26 @@ index 90bf9dc..db885fb 100644
      fn captures_media_id_and_source_info_verbatim() {
          let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 diff --git a/pkg/appinfo.json b/pkg/appinfo.json
-index c4ea15b..8d15c34 100644
+index c4ea15b..ff4c669 100644
 --- a/pkg/appinfo.json
 +++ b/pkg/appinfo.json
-@@ -1,10 +1,10 @@
+@@ -1,11 +1,11 @@
  {
 -  "id": "io.github.gfnwebos",
 -  "version": "1.4.3",
 -  "vendor": "GFNwebOS",
 +  "id": "local.gfn.c9test",
-+  "version": "1.4.8",
-+  "vendor": "Local C9 build",
++  "version": "1.4.9",
++  "vendor": "Thomas Jongstra",
    "type": "native",
    "main": "gfn-app",
 -  "title": "GFN webOS",
-+  "title": "GFN C9 Test",
-   "appDescription": "Unofficial GeForce NOW client - not affiliated with NVIDIA",
+-  "appDescription": "Unofficial GeForce NOW client - not affiliated with NVIDIA",
++  "title": "GFN",
++  "appDescription": "Unofficial GeForce NOW client for LG TVs",
    "icon": "icon.png",
    "largeIcon": "largeIcon.png",
+   "extraLargeIcon": "largeIcon.png",
 diff --git a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/lib.rs b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/lib.rs
 index fdb18b0..cec5cde 100644
 --- a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/lib.rs

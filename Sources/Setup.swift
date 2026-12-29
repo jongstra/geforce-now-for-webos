@@ -44,7 +44,7 @@ final class TVSession: Sendable {
     let base: URL
     let resources: URL
     let appID = "local.gfn.c9test"
-    let filename = "local.gfn.c9test_1.4.8_arm.ipk"
+    let filename = "local.gfn.c9test_1.4.9_arm.ipk"
     let shaTools = BuildInfo.toolsDigest
     let node = [BuildInfo.node, "/opt/homebrew/bin/node", "/usr/local/bin/node"]
         .first { FileManager.default.isExecutableFile(atPath:$0) } ?? BuildInfo.node
@@ -185,12 +185,12 @@ final class TVSession: Sendable {
     func install(icon: LauncherIcon = .eclipse) throws {
         let package = base.appendingPathComponent(icon.directory + filename)
         guard try digest(package) == icon.digest else { throw SetupFailure("The TV package failed its integrity check. Installation stopped.") }
-        let err = "Installation was not confirmed. Check TV Home for GFN C9 Test before retrying. Make sure Developer Mode has time left and the TV has free space."
+        let err = "Installation was not confirmed. Check TV Home for GFN before retrying. Make sure Developer Mode has time left and the TV has free space."
         let out = try cli("install", ["-d","lgc9",package.path], timeout: 150, error: err)
         guard out.contains("Success") else { throw SetupFailure(err) }
     }
     func launch() -> Bool {
-        let result = try? cli("launch", ["-d","lgc9",appID], timeout: 30, error: "Use TV Home to start GFN C9 Test.")
+        let result = try? cli("launch", ["-d","lgc9",appID], timeout: 30, error: "Use TV Home to start GFN.")
         return result?.contains("Launched application " + appID) == true
     }
 }
