@@ -27,23 +27,33 @@ open "build/GFN Installer.app"
 
 Keep Node.js installed for future TV connections. The Mac app is signed locally. [Continue with the TV](../README.md#2-connect-and-install-with-gfn-installer).
 
+### Keychain access across local builds
+
+The default ad hoc signature changes when the installer changes. This can cause macOS to ask again for access to the saved TV pairing. If you already have a Mac code signing identity, use the same one for each build so macOS can [recognize the app across updates](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
+
+```sh
+GFN_SIGNING_IDENTITY="Your code signing identity" ./scripts/build-mac.sh
+```
+
+The first switch to a different signature may still require approval. This optional step leaves Keychain permissions under your control.
+
 ## Packages
 
-The public TV download comes from `build/ribbon/local.gfn.c9test_1.4.11_arm.ipk`.
+The public TV download comes from `build/ribbon/local.gfn.c9test_1.4.12_arm.ipk`.
 The Eclipse package sits directly in `build/`. Each [other icon](setup.md#pick-a-home-icon)
 has its own subdirectory. Keep all seven in place to build the Mac installer.
 New builds select Ribbon on first use and honor a previously saved choice.
 The packaging step adds the artwork and updates the metadata around the same
-1.4.11 player. All seven packages share the C9 app ID, so the upstream client can
+1.4.12 player. All seven packages share the C9 app ID, so the upstream client can
 stay installed alongside it. You can build without a TV or account credentials.
 
-The TV build also writes `build/GFNwebOS-1.4.11-source.tar.gz` with the patched player source. Keep it with the installer for the same release.
+The TV build also writes `build/GFNwebOS-1.4.12-source.tar.gz` with the patched player source. Keep it with the installer for the same release.
 
 ## Test the build
 
 Run `python3 Tests/check-icons.py` to verify the launcher images, metadata,
 file permissions, license files and matching executables across all seven packages.
-If you have the original 1.4.11 IPK before the icon step from the same build, you can pass its path as
+If you have the original 1.4.12 IPK before the icon step from the same build, you can pass its path as
 an argument to compare the player binaries against it.
 
 Run `./Tests/test.sh` after building the installer. The tests use loopback ports 9991 and 9922 and simulate the TV, credentials, Keychain and launch services. They do not measure gaming performance.
@@ -103,7 +113,11 @@ This project applies [a source patch](../tv/c9.patch) to [Maurxp/GFNwebOS v1.4.3
 - [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW), via [the webOS port](https://github.com/duffpl/OpenNOW), handles sign-in, library, queue, sessions and streaming.
 - The Mac installer uses [LG’s webOS CLI](../scripts/tools/NOTICE.md). Its optional backup follows [webOS Dev Manager’s renewal approach](https://github.com/webosbrew/dev-manager-desktop/blob/v1.99.22/src/app/info/renew-script/renew-script.sh.ts).
 
-The versions 1.4.4 through 1.4.11 identify this project’s builds. Version 1.4.7 added opt-in TV renewal. Version 1.4.8 added silent renewal on every full start and a weekly limit on opening Developer Mode. Version 1.4.9 updated the app names. Version 1.4.10 added Ultra+ and a single pass over H.264 and HEVC frames. Version 1.4.11 adjusts presentation timestamps when the source slows down in 120 fps mode. It also reduces per-packet work and separates the three video frame counters.
+The versions 1.4.4 through 1.4.12 identify this project’s builds. Version 1.4.7 added opt-in TV renewal. Version 1.4.8 added silent renewal on every full start and a weekly limit on opening Developer Mode. Version 1.4.9 updated the app names. Version 1.4.10 added Ultra+ and a single pass over H.264 and HEVC frames. Version 1.4.11 adjusts presentation timestamps when the source slows down in 120 fps mode. It also reduces per-packet work and separates the three video frame counters.
+
+Version 1.4.12 adds [Xbox reconnection from the saved controller](setup.md#controller-missing). GFN waits up to three seconds for an incoming Xbox connection before making one outgoing request. The [webOS Bluetooth service](https://www.webosose.org/docs/reference/ls2-api/com-webos-service-bluetooth2/#api-error-codes-reference) can report that a connection is in progress or already open. GFN waits for the TV to report the HID profile, with a 30-second limit. It stops polling when the connection settles or a game starts.
+
+After **Pair again** is confirmed, GFN checks the device and tries the saved address first. Only an explicit “already paired” refusal followed by a fresh check that the controller is still disconnected allows it to replace that pairing. The automatic search matches only the same Bluetooth address. No adapter reset or experimental HCI commands are used.
 
 - The upstream player already uses hardware decoding, even video timestamps, prompt controller input, and attempts to pause Wi-Fi Direct discovery and switch to Game mode. It tries to restore those settings on normal exit. Firmware support varies. If interrupted, check the TV's picture mode and Screen Share settings.
 - This build reports discovery status, receive gaps, queue delays and audio underruns. It measures Starfish presentation at callback time, so callback processing delays no longer inflate that estimate.

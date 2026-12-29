@@ -1,7 +1,6 @@
 import Foundation
 #if !TEST
 import Security
-import LocalAuthentication
 #endif
 
 struct TVPairing: Codable, Equatable, Sendable {
@@ -25,37 +24,40 @@ struct TVPairing: Codable, Equatable, Sendable {
     }
 }
 
-enum PairingAccess: Error { case approvalNeeded }
+enum PairingAccess: Error { case cancelled }
 
 // Keep the address binding inside the protected record, including legacy pairs.
 // Preferences can supply the address but never the passphrase.
-struct PairingStore {
+@MainActor final class PairingStore {
     #if TEST
     private var bytes: Data?
     private(set) var reads = 0
     private(set) var writes = 0
-    var needsApproval = false
-    init() {}
-    mutating func save(_ pair: TVPairing) throws { bytes = try JSONEncoder().encode(pair); writes += 1 }
-    mutating func read(allowPrompt: Bool = true) throws -> TVPairing? {
+    var cancelNextRead = false
+    func save(_ pair: TVPairing) throws { bytes = try JSONEncoder().encode(pair); writes += 1 }
+    func read() async throws -> TVPairing? {
         reads += 1
-        if !allowPrompt && needsApproval { throw PairingAccess.approvalNeeded }
+        await Task.yield()
+        if cancelNextRead {
+            cancelNextRead = false
+            throw PairingAccess.cancelled
+        }
         return try bytes.map(TVPairing.decode)
     }
-    mutating func forget() throws { bytes = nil }
+    func forget() throws { bytes = nil }
     #else
-    private let item: [String:Any] = [
+    private nonisolated static var item: [String:Any] { [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: "local.gfnc9.installer.tv-pairing",
         kSecAttrAccount as String: "LG Developer Mode pairing"
-    ]
+    ] }
 
     func save(_ pair: TVPairing) throws {
         let data = try JSONEncoder().encode(pair)
         let changes: [String:Any] = [kSecValueData as String:data]
-        var status = SecItemUpdate(item as CFDictionary, changes as CFDictionary)
+        var status = SecItemUpdate(Self.item as CFDictionary, changes as CFDictionary)
         if status == errSecItemNotFound {
-            var addition = item
+            var addition = Self.item
             addition[kSecAttrLabel as String] = "GFN Installer — TV pairing"
             addition[kSecValueData as String] = data
             status = SecItemAdd(addition as CFDictionary, nil)
@@ -65,35 +67,22 @@ struct PairingStore {
         }
     }
 
-    @MainActor func read(allowPrompt: Bool = true) throws -> TVPairing? {
-        if allowPrompt { return try readItem(silent:false) }
-        // The file-based login Keychain can ignore the per-query LAContext.
-        // Suppress prompts for just this synchronous lookup in the installer
-        // process. No authorization is granted and the helper runs separately.
-        var previous: DarwinBoolean = false
-        guard SecKeychainGetUserInteractionAllowed(&previous) == errSecSuccess,
-              SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else {
-            throw PairingAccess.approvalNeeded
-        }
-        defer { _ = SecKeychainSetUserInteractionAllowed(previous.boolValue) }
-        return try readItem(silent:true)
+    // Let macOS authorize this one item. The installer never asks for a Mac password.
+    // The blocking Security call may wait for a system dialog, so keep it off the UI thread.
+    func read() async throws -> TVPairing? {
+        try await Task.detached(priority:.userInitiated) { try Self.readItem() }.value
     }
 
-    private func readItem(silent: Bool) throws -> TVPairing? {
+    private nonisolated static func readItem() throws -> TVPairing? {
         var query = item
-        if silent {
-            let context = LAContext()
-            context.interactionNotAllowed = true
-            query[kSecUseAuthenticationContext as String] = context
-        }
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        // A missing result during a silent lookup can also be a locked item.
-        // Only an explicit lookup may invalidate the saved pairing hint.
-        if silent && status != errSecSuccess { throw PairingAccess.approvalNeeded }
         if status == errSecItemNotFound { return nil }
+        if status == errSecUserCanceled || status == errSecAuthFailed || status == errSecInteractionNotAllowed {
+            throw PairingAccess.cancelled
+        }
         guard status == errSecSuccess, let bytes = result as? Data else {
             throw SetupFailure("Couldn’t read this TV from Keychain. Unlock your login Keychain or enter the details again.")
         }
@@ -101,7 +90,7 @@ struct PairingStore {
     }
 
     func forget() throws {
-        let status = SecItemDelete(item as CFDictionary)
+        let status = SecItemDelete(Self.item as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw SetupFailure("Keychain couldn’t delete the saved TV. Unlock your login Keychain and try again.")
         }

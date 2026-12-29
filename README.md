@@ -1,4 +1,4 @@
-<img src="tv/icons/ribbon/130.png" alt="Ribbon" width="82" align="right">
+<img src="tv/icons/ribbon/130.png" alt="Ribbon" width="64" height="64" align="right">
 
 # GFN for webOS
 
@@ -31,7 +31,7 @@ You’ll need an LG developer account, a GeForce NOW account and a controller. C
 | Windows 10+, Linux or Mac | [**GFN for the TV**](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS.ipk) · 8.8 MB | [Use webOS Dev Manager](docs/setup.md#install-with-webos-dev-manager). No Node.js needed. |
 | Apple silicon Mac with macOS 15+ and Node.js 22+ | [**GFN Installer**](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-Installer-macOS.zip) · 70 MB | Unzip, open **GFN Installer** and follow step 2. Includes optional weekly Mac renewal. |
 
-Both downloads install the same player with optional renewal on launch. The TV download uses **Ribbon**. GFN Installer 1.4.7 offers [seven icons](docs/setup.md#pick-a-home-icon). Choose **Ribbon** to match the TV download.
+Both downloads install the same player with optional renewal on launch. The TV download uses **Ribbon**. GFN Installer offers [seven icons](docs/setup.md#pick-a-home-icon). Choose **Ribbon** to match the TV download.
 
 The Mac installer is locally signed and has no Apple notarization. [Release notes and checksums](https://github.com/jongstra/geforce-now-for-webos/releases/latest)
 
@@ -57,12 +57,14 @@ To reopen the installer, double-click `build/GFN Installer.app` in Finder.
 
 1. **TV** — Install [Developer Mode](https://webostv.developer.lge.com/develop/getting-started/developer-mode-app) from LG Content Store or Apps. Sign in, enable **Dev Mode Status** and let the TV restart.
 2. **TV** — Reopen Developer Mode, enable **Key Server** and leave the IP address and passphrase visible.
-3. **Mac** — Allow local network access. Enter the TV’s IP address and six-character passphrase. Click **Connect**, check the TV details, pick an icon and click **Install and open**.
+3. **Mac** — Allow local network access. Enter the IP and six-character TV passphrase or [use your saved TV](docs/setup.md#what-gets-saved). Click **Connect**, check the TV details, pick an icon and click **Install and open**.
 4. **TV** — Turn **Key Server** off. Leave **Dev Mode Status** on.
 
 ### 3. Start a game
 
-In **GFN**, sign in with NVIDIA. Open **Controllers**, put your controller in pairing mode and select it. Choose **Settings → Picture → C9 preset → Balanced** for your first game. For 4K60, choose **Ultra**. [**Ultra+** requests 4K120](docs/wifi.md#check-4k120) where available. Start a new session after switching.
+In **GFN**, sign in with NVIDIA. Open **Controllers**, put a new controller in pairing mode and select it under **Nearby**. In GFN 1.4.12 or later, use [**Reconnect**](docs/setup.md#controller-missing) for a saved Xbox controller.
+
+Choose **Settings → Picture → C9 preset → Balanced** for your first game. For 4K60, choose **Ultra**. [**Ultra+** requests 4K120](docs/wifi.md#check-4k120) where available. Start a new session after switching.
 
 Press **Red** on the LG remote during play to compare incoming and displayed frame rates. [Picture settings and Wi-Fi help](docs/wifi.md)
 

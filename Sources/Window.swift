@@ -28,41 +28,44 @@ enum Step { case pair, review, done }
     @Published var confirmed = false
     @Published var remember = installerDefaults?.object(forKey: "rememberPairing") as? Bool ?? true
     @Published var passphraseVisible = false
-    @Published private(set) var approvalNeeded = false
     @Published private(set) var lastAddress = installerDefaults?.string(forKey:"lastTVAddress") ?? ""
     @Published var hasPairing = installerDefaults?.bool(forKey:"hasSavedTVPairing") ?? false
     // A successful connection only needs a write if its details changed.
     // Reuse the already-unlocked pair for a retry or Back in this window.
-    private var pairing = PairingStore()
+    private let pairing = PairingStore()
     private var remembered: TVPairing?
+    private var pairingRequest: UUID?
     #if TEST
     var pairingAccesses: [Int] { [pairing.reads, pairing.writes] }
-    func requirePairingApproval() { pairing.needsApproval = true }
+    func cancelNextUnlock() { pairing.cancelNextRead = true }
+    func removeTestPairing() throws { try pairing.forget() }
     #endif
 
     private var autofilledAddress: String?
     private var initialized = false
 
-    // Preferences contain only the address and a hint for the empty password field.
+    // Preferences contain only the address and a hint that this TV was saved.
     // Always check the binding inside Keychain before using the saved passphrase.
     private func saveAddress(_ value: String, paired: Bool) {
-        approvalNeeded = false
         lastAddress = value
         hasPairing = paired
         if value.isEmpty { installerDefaults?.removeObject(forKey:"lastTVAddress") }
         else { installerDefaults?.set(value, forKey:"lastTVAddress") }
         installerDefaults?.set(paired, forKey:"hasSavedTVPairing")
     }
-    var canUseSaved: Bool { remember && hasPairing && !lastAddress.isEmpty && ip == lastAddress }
-    var locked: Bool { canUseSaved && approvalNeeded }
-    var canConnect: Bool { localAddress(ip) && (validCode(code) || (code.isEmpty && canUseSaved && !locked)) }
+    var canUseSaved: Bool { remember && hasPairing && localAddress(ip) && ip == lastAddress }
+    var usingSavedPassphrase: Bool { autofilledAddress == ip && !code.isEmpty }
+    var locked: Bool { canUseSaved && remembered == nil }
+    var canConnect: Bool { localAddress(ip) && validCode(code) }
     // A code typed in place of a saved credential is temporary unless the
     // user explicitly chooses to replace the saved value.
     var manualOverride: Bool { canUseSaved && !code.isEmpty && remembered?.passphrase != code }
     var pairingHelp: String {
         if manualOverride { return "Connect once leaves the saved passphrase unchanged. Connect and save updates it in Keychain." }
-        if locked { return "Keychain needs approval. Enter the six TV characters to connect once, or choose Unlock saved TV." }
-        if canUseSaved { return "Click Connect to try the saved passphrase silently. You can also enter the code from the TV." }
+        if pairingRequest != nil { return "If macOS asks, allow GFN Installer to read your saved TV pairing." }
+        if locked { return "Choose Unlock saved TV to try again, or enter the six characters from Developer Mode." }
+        if usingSavedPassphrase { return "TV passphrase filled from Keychain. If the code on the TV changed, select Edit." }
+        if canUseSaved { return "Enter the new code from Developer Mode or choose Use saved TV." }
         return "This Mac remembers the IP after you connect. Enter the six characters exactly as shown on the TV."
     }
     func rememberConnectedTV(_ pair: TVPairing, once: Bool = false) throws {
@@ -75,49 +78,72 @@ enum Step { case pair, review, done }
         }
         saveAddress(pair.address, paired:true)
     }
-    func loadPairing(allowPrompt: Bool = true) {
-        guard remember, !busy, stage == .pair else { return }
+    private func fill(_ saved: TVPairing) {
+        guard ip.isEmpty || ip == saved.address else {
+            problem = "The saved passphrase belongs to a different TV address. Enter the current passphrase."
+            return
+        }
+        remembered = saved
+        if !hasPairing || saved.address != lastAddress { saveAddress(saved.address, paired:true) }
+        address = saved.address
         passphraseVisible = false
+        autofilledAddress = saved.address
+        code = saved.passphrase
+    }
+    func loadPairing() async {
+        guard remember, !closed, !busy, stage == .pair, code.isEmpty else { return }
+        if let remembered { fill(remembered); return }
+        let request = UUID()
+        pairingRequest = request
+        status = "Loading saved TV from Keychain…"
+        passphraseVisible = false
+        defer {
+            if pairingRequest == request {
+                pairingRequest = nil
+                status = ""
+            }
+        }
         do {
-            if remembered == nil { remembered = try pairing.read(allowPrompt:allowPrompt) }
-            guard let saved = remembered else {
+            let result = try await pairing.read()
+            guard pairingRequest == request, !Task.isCancelled, !closed,
+                  remember, stage == .pair, code.isEmpty else { return }
+            guard let saved = result else {
                 saveAddress(lastAddress, paired:false)
                 problem = "No saved TV in Keychain. Enter the details shown in Developer Mode."
                 return
             }
-            guard ip.isEmpty || ip == saved.address else {
-                problem = "The saved passphrase belongs to a different TV address. Enter the current passphrase."
-                return
-            }
-            saveAddress(saved.address, paired:true)
-            address = saved.address
-            code = saved.passphrase
-            autofilledAddress = saved.address
-        } catch PairingAccess.approvalNeeded {
-            approvalNeeded = true
-        } catch { problem = error.localizedDescription }
+            fill(saved)
+        } catch PairingAccess.cancelled {
+            // Keep the pairing. Only an explicit Unlock should request access again.
+        } catch {
+            if pairingRequest == request && !Task.isCancelled { problem = error.localizedDescription }
+        }
+    }
+    func editPassphrase() {
+        guard !busy, stage == .pair else { return }
+        passphraseVisible = false
+        autofilledAddress = nil
+        code = ""
     }
     func togglePassphrase() {
         guard !busy, stage == .pair else { return }
-        if !passphraseVisible && code.isEmpty && canUseSaved && !locked {
-            loadPairing(allowPrompt:false)
-            guard !code.isEmpty else { return }
-        }
         passphraseVisible.toggle()
     }
-    func start() {
+    func start() async {
         closed = false
         guard !initialized else { return }
         initialized = true
         updateStatus()
         if localAddress(lastAddress) { address = lastAddress }
+        if canUseSaved { await loadPairing() }
     }
     func changeAddress(_ value: String) {
         address = value
         passphraseVisible = false
         if let saved = autofilledAddress, saved != ip {
-            code = ""
-            autofilledAddress = nil
+            editPassphrase()
+        } else if canUseSaved, code.isEmpty, let remembered, remembered.address == ip {
+            fill(remembered)
         }
     }
     func forgetTV() {
@@ -151,7 +177,7 @@ enum Step { case pair, review, done }
     func back() {
         guard !busy else { return }
         reset()
-        if canUseSaved && remembered != nil { loadPairing() }
+        if canUseSaved, let remembered { fill(remembered) }
     }
 
     #if TEST
@@ -205,7 +231,7 @@ enum Step { case pair, review, done }
         code = ""
         autofilledAddress = nil
         initialized = false
-        approvalNeeded = false
+        if pairingRequest != nil { pairingRequest = nil; status = "" }
         closed = true
         clearSession()
     }
@@ -270,7 +296,6 @@ enum Step { case pair, review, done }
     }
     private func pairWithTV(updateSaved: Bool) {
         let once = manualOverride && !updateSaved
-        if code.isEmpty && canUseSaved { loadPairing(allowPrompt:false) }
         guard validCode(code) else { return }
         let host = ip, pass = code, resources = Bundle.main.resourceURL!
         code = ""
@@ -300,7 +325,7 @@ enum Step { case pair, review, done }
                     self.reset()
                     if !self.closed && self.remember, let pair = self.remembered,
                        pair.address == self.ip && pair.passphrase == pass {
-                        self.loadPairing()
+                        self.fill(pair)
                     }
                     self.problem = error.localizedDescription
                 }
@@ -345,7 +370,7 @@ enum Step { case pair, review, done }
                     } else {
                         active.clear()
                     }
-                    if renewOnly && self.canUseSaved && self.remembered != nil && !self.closed { self.loadPairing() }
+                    if renewOnly, self.canUseSaved, let saved = self.remembered, !self.closed { self.fill(saved) }
                     self.problem = note
                 }
             } catch {
@@ -402,6 +427,7 @@ struct ActionStyle: ButtonStyle {
 }
 struct SetupWindow: View {
     @ObservedObject var model: Wizard
+    @FocusState private var editingPassphrase: Bool
     let guide = URL(string:"https://webostv.developer.lge.com/develop/getting-started/developer-mode-app")!
     let project = URL(string:"https://github.com/Maurxp/GFNwebOS/blob/v1.4.3/docs/TECHNICAL-NOTES.md#wi-fi")!
     var title: String {
@@ -471,14 +497,31 @@ struct SetupWindow: View {
                         VStack(alignment:.leading,spacing:6) {
                             Text("TV passphrase").fontWeight(.medium)
                             HStack(spacing:6) {
-                                let prompt = model.canUseSaved && !model.locked ? "Saved" : "6 characters"
-                                Group {
-                                    if model.passphraseVisible {
-                                        TextField(prompt,text:$model.code).autocorrectionDisabled()
-                                    } else {
-                                        SecureField(prompt,text:$model.code)
+                                if model.usingSavedPassphrase {
+                                    // A read-only value keeps Password AutoFill out of the saved-TV flow.
+                                    HStack {
+                                        Text(model.passphraseVisible ? model.code : "••••••")
+                                            .monospaced().privacySensitive().accessibilityLabel("Saved TV passphrase")
+                                        Spacer()
+                                        Button("Edit") {
+                                            model.editPassphrase()
+                                            editingPassphrase = true
+                                        }.buttonStyle(.link).accessibilityLabel("Edit TV passphrase")
                                     }
-                                }.accessibilityLabel("TV passphrase")
+                                    .padding(.horizontal,10).frame(height:30)
+                                    .background(.quaternary.opacity(0.5),in:RoundedRectangle(cornerRadius:6))
+                                    .overlay(RoundedRectangle(cornerRadius:6).stroke(.quaternary))
+                                } else {
+                                    Group {
+                                        if model.passphraseVisible {
+                                            TextField("6 characters",text:$model.code)
+                                        } else {
+                                            SecureField("6 characters",text:$model.code)
+                                        }
+                                    }
+                                    .textContentType(.oneTimeCode).autocorrectionDisabled()
+                                    .accessibilityLabel("TV passphrase").focused($editingPassphrase)
+                                }
                                 let label = model.passphraseVisible ? "Hide passphrase" : "Show passphrase"
                                 Button(action:model.togglePassphrase) {
                                     Image(systemName:model.passphraseVisible ? "eye.slash" : "eye")
@@ -490,13 +533,15 @@ struct SetupWindow: View {
                     HStack {
                         Toggle("Save passphrase in Keychain",isOn:Binding(get:{model.remember},set:model.setRemember))
                         Spacer()
-                        if model.locked && model.code.isEmpty {
-                            Button("Unlock saved TV") { model.loadPairing() }
+                        if model.canUseSaved && model.code.isEmpty && !model.busy {
+                            Button(model.locked ? "Unlock saved TV" : "Use saved TV") {
+                                Task { await model.loadPairing() }
+                            }
                         }
                         if !model.lastAddress.isEmpty {
                             Button("Forget TV") { model.forgetTV() }
                         } else if model.remember {
-                            Button("Use saved TV") { model.loadPairing() }
+                            Button("Use saved TV") { Task { await model.loadPairing() } }
                                 .disabled(!model.code.isEmpty || !model.ip.isEmpty)
                         }
                     }.disabled(model.busy)
@@ -514,7 +559,7 @@ struct SetupWindow: View {
                             }
                         }
                     }
-                    item("shippingbox","GFN  ·  1.4.11","Sign-in is stored on the TV. Game mode and Wi-Fi Direct discovery may change during play. The app attempts to restore them on exit.")
+                    item("shippingbox","GFN  ·  1.4.12","Sign-in is stored on the TV. Game mode and Wi-Fi Direct discovery may change during play. The app attempts to restore them on exit.")
                     if model.hasOriginal {
                         Toggle("Remove GFN webOS 0.2.0 after the new app opens",isOn:$model.removeOld)
                     }
@@ -533,7 +578,7 @@ struct SetupWindow: View {
                 VStack(alignment:.leading,spacing:12) {
                     item("person.crop.circle", model.opened ? "Check GFN on your TV" : "Open GFN from TV Home","Verify the NVIDIA sign-in page on your phone. Turn off Key Server and leave Dev Mode Status on.")
                     item("clock.arrow.circlepath","Renew Developer Mode on the TV","In GFN Settings → General, enable Renew on launch. GFN tries silently at each full start. Developer Mode may open once a week if needed.")
-                    item("gamecontroller","Connect your Xbox controller","Open Controllers. Hold Pair until the Xbox logo flashes rapidly, then select your controller.")
+                    item("gamecontroller","Connect your Xbox controller","In Controllers, select your saved Xbox controller and choose Reconnect. For a new one, hold Pair until the logo flashes rapidly and select it under Nearby.")
                     item("play.rectangle","Start with Balanced  ·  1080p60","Press the red button for stats. If audio skips, check Peak packet gap and Wi-Fi Direct.")
                     if !model.oldResult.isEmpty { Text(model.oldResult).foregroundStyle(.secondary) }
                 }
@@ -595,7 +640,7 @@ struct SetupWindow: View {
         }
         .padding(.horizontal,30).padding(.top,20).padding(.bottom,21)
         .frame(width:636,height:620,alignment:.topLeading)
-        .onAppear { model.start() }
+        .task { await model.start() }
         .onDisappear { model.windowClosed() }
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didResignActiveNotification)) { _ in
             model.passphraseVisible = false

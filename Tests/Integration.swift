@@ -23,7 +23,7 @@ private func permissions(_ file: URL) throws -> Int {
     try fm.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int ?? -1
 }
 
-private func validation() throws {
+@MainActor private func validation() async throws {
     for ip in ["10.0.0.1", "172.16.0.2", "172.31.0.1", "192.168.1.211"] {
         try require(localAddress(ip), "Private address rejected")
     }
@@ -31,20 +31,20 @@ private func validation() throws {
         try require(!localAddress(ip), "Invalid or public address accepted")
     }
     try require(validCode("Ab3Xy9") && !validCode("123 45") && !validCode("A11"), "Code validation")
-    var store = PairingStore()
-    try require(try store.read() == nil, "First run should have no saved TV")
+    let store = PairingStore()
+    try require(try await store.read() == nil, "First run should have no saved TV")
     let first = try TVPairing(address:"192.168.1.34",passphrase:"Ab3Xy9")
     try store.save(first)
-    try require(try store.read() == first, "Pairing did not round-trip")
+    try require(try await store.read() == first, "Pairing did not round-trip")
     let second = try TVPairing(address:"10.1.1.1",passphrase:"Test82")
     try store.save(second)
-    try require(try store.read() == second, "Saved pairing did not update")
+    try require(try await store.read() == second, "Saved pairing did not update")
     try expectFailure("Invalid address") { _ = try TVPairing(address:"1.2.3.4",passphrase:"Ab3Xy9") }
     try expectFailure("Invalid Keychain data") { _ = try TVPairing.decode(Data("invalid".utf8)) }
-    try require(try store.read() == second, "Invalid input displaced a saved TV")
+    try require(try await store.read() == second, "Invalid input displaced a saved TV")
     try store.forget()
     try store.forget()
-    try require(try store.read() == nil, "Forget did not clear pairing")
+    try require(try await store.read() == nil, "Forget did not clear pairing")
     let parsed = try TVSession.parseRenewalToken("[Info] Set target device : lgc9\r\n" + token + "\n")
     try require(parsed == token, "Unexpected token parsing")
     for raw in ["","Bad token",token+"\n"+token,"token&foo=1",String(repeating:"0",count:4097)] {
@@ -138,9 +138,11 @@ private func scheduler(_ root: URL, _ received: String) throws {
 }
 
 @MainActor private func exercise(_ resources: URL, _ root: URL) async throws {
-    try validation()
+    try await validation()
     try await TVSession.checkKeyServer(fixture)
     let pairing = Wizard(testRoot:root)
+    await pairing.start()
+    try require(pairing.pairingAccesses == [0,0] && !pairing.canConnect, "First launch asked for Keychain access")
     try require(pairing.artwork == .ribbon, "Ribbon should be selected on first use")
     try require(LauncherIcon.preferred("unknown") == .ribbon, "Unknown saved icon should fall back to Ribbon")
     for icon in LauncherIcon.allCases {
@@ -150,14 +152,27 @@ private func scheduler(_ root: URL, _ received: String) throws {
     try pairing.rememberConnectedTV(first)
     pairing.windowClosed()
     pairing.address = ""
-    pairing.start()
-    pairing.start()
-    try require(pairing.ip == first.address && pairing.code.isEmpty && pairing.canConnect &&
-                pairing.pairingAccesses == [0,1], "Startup should only use preferences")
+    // Simulate overlapping SwiftUI lifecycle callbacks while the Keychain read yields.
+    let anotherStart = Task { @MainActor in await pairing.start() }
+    await pairing.start()
+    await anotherStart.value
+    await pairing.start()
+    try require(pairing.ip == first.address && pairing.code == first.passphrase && pairing.canConnect &&
+                pairing.usingSavedPassphrase && !pairing.passphraseVisible && !pairing.busy &&
+                pairing.pairingAccesses == [1,1], "Startup should fill the saved pair once and keep it hidden")
     pairing.togglePassphrase()
     try require(pairing.passphraseVisible && pairing.code == first.passphrase, "Saved passphrase reveal")
     pairing.togglePassphrase()
     try require(!pairing.passphraseVisible && pairing.canConnect, "Hiding passphrase lost input")
+    pairing.editPassphrase()
+    try require(!pairing.usingSavedPassphrase && pairing.code.isEmpty && !pairing.canConnect, "Edit retained the saved code")
+    pairing.code = "New123"
+    await pairing.loadPairing()
+    try require(pairing.manualOverride && pairing.code == "New123", "An unlock replaced manual input")
+    pairing.code = ""
+    await pairing.loadPairing()
+    try require(pairing.usingSavedPassphrase && pairing.code == first.passphrase &&
+                pairing.pairingAccesses == [1,1], "Use saved TV asked twice")
     pairing.back()
     try pairing.rememberConnectedTV(first)
     try require(pairing.pairingAccesses == [1,1], "Unchanged TV triggered another Keychain request")
@@ -165,7 +180,7 @@ private func scheduler(_ root: URL, _ received: String) throws {
     pairing.changeAddress("192.168.1.35")
     try require(pairing.code.isEmpty && !pairing.passphraseVisible && !pairing.canConnect,
                 "A new address reused the old passphrase")
-    pairing.loadPairing()
+    await pairing.loadPairing()
     try require(pairing.code.isEmpty && !pairing.canConnect, "Wrong TV accepted saved passphrase")
     pairing.problem = ""
     let next = try TVPairing(address:"192.168.1.35",passphrase:"Test82")
@@ -175,28 +190,30 @@ private func scheduler(_ root: URL, _ received: String) throws {
     pairing.setRemember(false)
     try pairing.rememberConnectedTV(first)
     pairing.windowClosed()
-    pairing.start()
+    await pairing.start()
     try require(!pairing.hasPairing && pairing.ip == first.address && pairing.code.isEmpty &&
                 !pairing.canConnect && pairing.pairingAccesses == [1,2], "IP-only preference failed")
     pairing.setRemember(true)
-    pairing.loadPairing()
+    await pairing.loadPairing()
     try require(!pairing.hasPairing && pairing.code.isEmpty, "Forgotten TV persisted in memory")
     pairing.problem = ""
     try pairing.rememberConnectedTV(first)
     pairing.forgetTV()
     pairing.windowClosed()
-    pairing.start()
+    await pairing.start()
     try require(pairing.ip.isEmpty && pairing.lastAddress.isEmpty && !pairing.hasPairing &&
                 pairing.code.isEmpty && !pairing.canConnect, "Forget TV left saved details")
     let protected = Wizard(testRoot:root)
     try protected.rememberConnectedTV(first)
     protected.windowClosed()
-    protected.requirePairingApproval()
-    protected.start()
-    try require(protected.canConnect && protected.pairingAccesses == [0,1], "Startup touched the saved passphrase")
-    protected.loadPairing(allowPrompt:false)
+    protected.cancelNextUnlock()
+    let repeatedStart = Task { @MainActor in await protected.start() }
+    await protected.start()
+    await repeatedStart.value
+    await protected.start()
     try require(protected.locked && !protected.canConnect && protected.code.isEmpty &&
-                protected.problem.isEmpty && protected.pairingAccesses == [1,1], "Silent fallback did not stop on denial")
+                !protected.busy && protected.problem.isEmpty && protected.pairingAccesses == [1,1],
+                "Cancelled access should preserve the saved entry without another prompt")
     protected.togglePassphrase()
     try require(protected.passphraseVisible && protected.code.isEmpty && protected.pairingAccesses == [1,1],
                 "Eye tried to unlock a protected item")
@@ -205,9 +222,15 @@ private func scheduler(_ root: URL, _ received: String) throws {
     try protected.rememberConnectedTV(TVPairing(address:first.address, passphrase:protected.code), once:true)
     try require(protected.pairingAccesses == [1,1], "One-time connection touched Keychain")
     protected.reset()
-    protected.loadPairing()
+    await protected.loadPairing()
     try require(!protected.locked && protected.code == first.passphrase &&
                 protected.pairingAccesses == [2,1], "Explicit unlock did not restore the original passphrase")
+    protected.windowClosed()
+    try require(protected.code.isEmpty && !protected.usingSavedPassphrase, "Closing kept the passphrase")
+    try protected.removeTestPairing()
+    await protected.start()
+    try require(protected.ip == first.address && !protected.hasPairing && !protected.canConnect &&
+                protected.code.isEmpty && !protected.busy, "A removed Keychain item left a false saved state")
     let bad = try TVSession(resources)
     defer { bad.clear() }
     try bad.prepare()
@@ -217,7 +240,7 @@ private func scheduler(_ root: URL, _ received: String) throws {
 
     let session = try TVSession(resources)
     defer { session.clear() }
-    try require(session.appID == "local.gfn.c9test" && session.filename == "local.gfn.c9test_1.4.11_arm.ipk",
+    try require(session.appID == "local.gfn.c9test" && session.filename == "local.gfn.c9test_1.4.12_arm.ipk",
                 "Unexpected TV application or version")
     try session.prepare()
     try require(try permissions(session.base) == 0o700, "TV key directory permissions")

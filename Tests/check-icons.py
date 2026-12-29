@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check all launcher packages against each other and optionally the original 1.4.11 player."""
+"""Check all launcher packages against each other and optionally the original 1.4.12 player."""
 import io
 import json
 import struct
@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = "local.gfn.c9test"
-VERSION = "1.4.11"
+VERSION = "1.4.12"
 TITLE = "GFN"
 DIR = f"usr/palm/applications/{APP}"
 PACKAGE = f"usr/palm/packages/{APP}/packageinfo.json"

@@ -1,8 +1,107 @@
 diff --git a/crates/gfn-app/src/bluetooth.rs b/crates/gfn-app/src/bluetooth.rs
-index 188a85d..afad6ed 100644
+index 188a85d..45a3aa4 100644
 --- a/crates/gfn-app/src/bluetooth.rs
 +++ b/crates/gfn-app/src/bluetooth.rs
-@@ -267,7 +267,7 @@ impl Worker {
+@@ -1,6 +1,7 @@
+ //! Pairs and connects Bluetooth controllers through the TV's own Bluetooth service,
+ //! `com.webos.service.bluetooth2`, with the call sequence the webos-gamepad project found works for
+-//! apps: discovery, `adapter/pair` (a subscription that ends in `endPairing`), then `hid/connect`.
++//! apps: discovery, `adapter/pair` (a subscription that ends in `endPairing`), then `hid/connect`
++//! if needed. The HID profile in the TV's device list confirms the connection.
+ //! A connected controller then appears as a `/dev/input/event*` device, which gfn-input reads.
+ //!
+ //! A worker thread owns the bus and sends the UI a full [`Snapshot`] after every change. The
+@@ -21,6 +22,11 @@ const SERVICE: &str = "luna://com.webos.service.bluetooth2";
+ /// the antenna with Wi-Fi on the TV).
+ const SEARCH_FOR: Duration = Duration::from_secs(60);
+ const GIVE_UP_AFTER: Duration = Duration::from_secs(30);
++/// Give the controller a chance to call the TV before occupying its radio with an outgoing call.
++const XBOX_GRACE: Duration = Duration::from_secs(3);
++/// Guard against a missing subscription update during a manual connection. No radio discovery.
++const CHECK_EVERY: Duration = Duration::from_secs(1);
++const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+ /// Paired controllers that are off are retried this often while no stream runs: a controller
+ /// switched on later may wait for the TV to connect to it rather than connect itself.
+ const RECONNECT_EVERY: Duration = Duration::from_secs(15);
+@@ -48,6 +54,8 @@ pub enum Command {
+     Close,
+     Search,
+     Pair(String),
++    /// The user confirmed replacing this saved Xbox pairing.
++    PairAgain(String),
+     Connect(String),
+     Disconnect(String),
+     Forget(String),
+@@ -60,6 +68,7 @@ pub enum Status {
+     Connected,
+     Paired,
+     Nearby,
++    Updating,
+     Pairing,
+     Connecting,
+     Disconnecting,
+@@ -79,6 +88,7 @@ pub struct Snapshot {
+     /// Why Bluetooth cannot be used at all.
+     pub unavailable: Option<String>,
+     pub searching: bool,
++    pub pairing_again: bool,
+     /// Paired controllers, connected ones first.
+     pub paired: Vec<Device>,
+     /// Unpaired devices in range, controllers first.
+@@ -201,7 +211,10 @@ struct Known {
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ enum OpKind {
++    Checking,
++    Forgetting,
+     Pairing,
++    Waiting,
+     Connecting,
+     Disconnecting,
+ }
+@@ -218,6 +231,8 @@ struct Op {
+ #[derive(Debug, Clone)]
+ enum Purpose {
+     Status,
++    Refresh,
++    Forget(String),
+     Pair(String),
+     Connect(String),
+     Unblock,
+@@ -225,6 +240,13 @@ enum Purpose {
+     Once { address: Option<String>, what: &'static str },
+ }
+ 
++/// One confirmed handoff. Keep the saved row while webOS briefly removes it from its list.
++struct PairAgain {
++    saved: Known,
++    /// Set once, only after the TV explicitly refuses to pair an already saved controller.
++    replacing: bool,
++}
++
+ struct Worker {
+     bus: Box<dyn Bus>,
+     calls: HashMap<u64, Purpose>,
+@@ -237,7 +259,11 @@ struct Worker {
+     /// Paired from this screen: listed even when they do not look like controllers.
+     paired_here: HashSet<String>,
+     unavailable: Option<String>,
+-    searching: Option<Instant>,
++    searching: Option<(Instant, u64)>,
++    /// Only this address may be paired automatically after the user confirms Pair again.
++    pair_again: Option<PairAgain>,
++    refresh: Option<u64>,
++    last_check: Instant,
+     streaming: bool,
+     last_reconnect: Instant,
+     last_unblock: Instant,
+@@ -264,10 +290,13 @@ impl Worker {
+             paired_here: HashSet::new(),
+             unavailable: None,
+             searching: None,
++            pair_again: None,
++            refresh: None,
++            last_check: Instant::now(),
              streaming: false,
              last_reconnect: Instant::now(),
              last_unblock: Instant::now(),
@@ -11,6 +110,838 @@ index 188a85d..afad6ed 100644
              seen_connected: HashSet::new(),
          }
      }
+@@ -284,31 +313,57 @@ impl Worker {
+     }
+ 
+     fn retire(&mut self, call: u64) {
+-        self.calls.remove(&call);
+-        self.bus.cancel(call);
++        if self.calls.remove(&call).is_some() {
++            self.bus.cancel(call);
++        }
+     }
+ 
+     fn command(&mut self, command: Command) {
+         match command {
+-            Command::Open | Command::Search => self.search(),
++            Command::Open | Command::Search => {
++                if self.pair_again.is_none() && !self.manual_operation() {
++                    self.search();
++                }
++            }
+             Command::Close => self.stop_searching(),
+             Command::Pair(address) => {
++                if self.streaming || self.ops.contains_key(&address) || self.pairing() ||
++                    self.known.iter().any(|k| k.address == address && (k.connected || k.paired)) {
++                    return;
++                }
+                 // Discovery and pairing share the radio; inquiry scans slow pairing down.
+                 self.stop_searching();
++                self.pair(address);
++            }
++            Command::PairAgain(address) => {
++                // The device could have connected while the confirmation was on screen. Check
++                // once more with the TV before changing its pairing, even when our list is stale.
++                if self.streaming || self.pair_again.is_some() || self.pairing() {
++                    return;
++                }
++                let Some(saved) = self.saved_xbox(&address).cloned() else { return };
++                if self.ops.get(&address).is_some_and(|op| !matches!(op.kind, OpKind::Waiting | OpKind::Connecting)) {
++                    return;
++                }
++                self.stop_searching();
++                self.pair_again = Some(PairAgain { saved, replacing: false });
+                 self.failures.remove(&address);
+-                let call = self.call("adapter/pair", json!({ "address": address, "subscribe": true }), Purpose::Pair(address.clone()));
+-                self.ops.insert(address, Op { kind: OpKind::Pairing, call, since: Instant::now(), quiet: false });
++                // Keep an active HID subscription alive until we know whether it succeeded.
++                self.check_pairing(address);
+             }
+             Command::Connect(address) => {
++                if !self.known.iter().any(|k| k.address == address && k.paired && !k.connected) {
++                    return;
++                }
+                 self.stop_searching();
+-                match self.ops.get_mut(&address) {
+-                    // The service refuses a second attempt while one is under way.
+-                    Some(op) if op.kind == OpKind::Connecting => {
++                if let Some(op) = self.ops.get_mut(&address) {
++                    // A second OK can take over a background call, never extend the deadline.
++                    if op.kind == OpKind::Connecting && op.quiet {
+                         op.quiet = false;
+-                        op.since = Instant::now();
+                         self.failures.remove(&address);
+                     }
+-                    _ => self.connect(address, false),
++                } else {
++                    self.request_connect(address);
+                 }
+             }
+             Command::Disconnect(address) => {
+@@ -317,14 +372,16 @@ impl Worker {
+                 self.ops.insert(address, Op { kind: OpKind::Disconnecting, call: 0, since: Instant::now(), quiet: false });
+             }
+             Command::Forget(address) => {
+-                self.failures.remove(&address);
+-                self.paired_here.remove(&address);
+-                if let Some(op) = self.ops.remove(&address) {
+-                    self.retire(op.call);
+-                }
+-                self.once("adapter/unpair", Some(&address), "forget");
++                self.stop_searching();
++                self.forget(address);
+             }
+             Command::Streaming(streaming) => {
++                if streaming {
++                    self.stop_searching();
++                    self.cancel_check();
++                    // A queued outgoing call must not start once a game is using Wi-Fi.
++                    self.ops.retain(|_, op| op.kind != OpKind::Waiting);
++                }
+                 self.streaming = streaming;
+                 self.last_reconnect = Instant::now();
+             }
+@@ -332,26 +389,108 @@ impl Worker {
+     }
+ 
+     fn search(&mut self) {
+-        self.once("adapter/startDiscovery", None, "search");
+-        self.searching = Some(Instant::now());
++        if self.searching.is_none() && !self.streaming {
++            let call = self.call("adapter/startDiscovery", json!({}), Purpose::Once { address: None, what: "search" });
++            self.searching = Some((Instant::now(), call));
++        }
+     }
+ 
+     fn stop_searching(&mut self) {
+-        if self.searching.take().is_some() {
++        if let Some(target) = self.pair_again.take() {
++            let address = target.saved.address;
++            if let Some(op) = self.ops.get_mut(&address).filter(|op| op.kind == OpKind::Checking) {
++                if op.call == 0 {
++                    self.ops.remove(&address);
++                } else {
++                    op.kind = OpKind::Connecting;
++                }
++            }
++        }
++        self.stop_discovery();
++    }
++
++    fn stop_discovery(&mut self) {
++        if let Some((_, call)) = self.searching.take() {
++            self.retire(call);
+             self.once("adapter/cancelDiscovery", None, "stop searching");
+         }
+     }
+ 
+-    fn connect(&mut self, address: String, quiet: bool) {
+-        if !quiet {
+-            self.failures.remove(&address);
++    fn manual_operation(&self) -> bool {
++        self.ops.values().any(|op| !op.quiet)
++    }
++
++    fn saved_xbox(&self, address: &str) -> Option<&Known> {
++        self.known.iter().find(|k| k.address == address && k.paired && !k.connected && connects_by_itself(&k.name))
++    }
++
++    fn target(&self) -> Option<&str> {
++        self.pair_again.as_ref().map(|p| p.saved.address.as_str())
++    }
++
++    fn pairing(&self) -> bool {
++        self.ops.values().any(|op| op.kind == OpKind::Pairing)
++    }
++
++    fn pair(&mut self, address: String) {
++        self.failures.remove(&address);
++        let call = self.call("adapter/pair", json!({ "address": address, "subscribe": true }), Purpose::Pair(address.clone()));
++        self.ops.insert(address, Op { kind: OpKind::Pairing, call, since: Instant::now(), quiet: false });
++    }
++
++    fn check_pairing(&mut self, address: String) {
++        let call = self.ops.get(&address).map_or(0, |op| op.call);
++        self.ops.insert(address, Op { kind: OpKind::Checking, call, since: Instant::now(), quiet: false });
++        self.check_status(Instant::now());
++    }
++
++    fn forget(&mut self, address: String) {
++        if let Some(op) = self.ops.remove(&address) {
++            self.retire(op.call);
+         }
++        self.failures.remove(&address);
++        let call = self.call("adapter/unpair", json!({ "address": address }), Purpose::Forget(address.clone()));
++        self.ops.insert(address, Op { kind: OpKind::Forgetting, call, since: Instant::now(), quiet: false });
++    }
++
++    fn cancel_check(&mut self) {
++        if let Some(call) = self.refresh.take() {
++            self.retire(call);
++        }
++    }
++
++    fn check_status(&mut self, now: Instant) {
++        self.cancel_check();
++        self.last_check = now;
++        self.refresh = Some(self.call("device/getStatus", json!({}), Purpose::Refresh));
++    }
++
++    fn request_connect(&mut self, address: String) {
++        self.failures.remove(&address);
++        let device = self.known.iter().find(|k| k.address == address);
++        if device.is_some_and(|k| k.connected) {
++            return;
++        }
++        if self.target() == Some(&address) || device.is_some_and(|k| connects_by_itself(&k.name)) {
++            if self.streaming {
++                return;
++            }
++            self.ops.insert(address, Op { kind: OpKind::Waiting, call: 0, since: Instant::now(), quiet: false });
++            return;
++        }
++        self.connect(address, false, Instant::now());
++    }
++
++    fn connect(&mut self, address: String, quiet: bool, since: Instant) {
+         // Kept, never cancelled: dropping the subscription may count as letting go of the device.
+         let call = self.call("hid/connect", json!({ "address": address, "subscribe": true }), Purpose::Connect(address.clone()));
+-        self.ops.insert(address, Op { kind: OpKind::Connecting, call, since: Instant::now(), quiet });
++        self.ops.insert(address, Op { kind: OpKind::Connecting, call, since, quiet });
+     }
+ 
+     fn fail(&mut self, address: &str, message: String) {
++        if self.target() == Some(address) {
++            self.pair_again = None;
++        }
+         let quiet = self.ops.remove(address).is_some_and(|op| op.quiet);
+         let repeated = quiet && self.quiet_failures.get(address) == Some(&message);
+         if !repeated {
+@@ -374,8 +513,22 @@ impl Worker {
+                 self.unavailable = Some(error_text(payload));
+                 self.retire(reply.call);
+             }
+-            Purpose::Status => {
++            Purpose::Status | Purpose::Refresh => {
++                let check = matches!(purpose, Purpose::Refresh);
++                if check {
++                    self.cancel_check();
++                    if payload["returnValue"] != true {
++                        // Older services may support only the subscription. Never take a
++                        // failed check as permission to erase a pairing.
++                        self.check_failed();
++                        return;
++                    }
++                }
+                 if let Some(devices) = payload["devices"].as_array() {
++                    if !check && !self.checking_pairing() {
++                        // Ignore a delayed check after a newer device notification.
++                        self.cancel_check();
++                    }
+                     let before = std::mem::replace(&mut self.known, devices.iter().filter_map(known).collect());
+                     self.check_unblock(&before);
+                     self.seen_connected.extend(self.known.iter().filter(|k| k.connected).map(|k| k.address.clone()));
+@@ -385,15 +538,41 @@ impl Worker {
+                         self.quiet_failures.remove(&address);
+                     }
+                     self.settle();
++                    self.continue_pairing(check);
++                } else if check {
++                    self.check_failed();
++                }
++            }
++            Purpose::Forget(address) => {
++                self.retire(reply.call);
++                if self.ops.get(&address).is_none_or(|op| op.call != reply.call) {
++                    return;
++                }
++                if !ok {
++                    self.fail(&address, trf!("Couldn't forget it: {}", "No se pudo olvidarlo: {}", error_text(payload)));
++                    return;
++                }
++                self.ops.remove(&address);
++                self.paired_here.remove(&address);
++                self.seen_connected.remove(&address);
++                self.quiet_failures.remove(&address);
++                if self.target() == Some(&address) {
++                    self.search();
+                 }
+             }
+             Purpose::Pair(address) => self.pair_reply(reply.call, &address, payload),
+             Purpose::Connect(address) => {
+-                if !ok && self.ops.get(&address).is_some_and(|op| op.call == reply.call) {
+-                    self.retire(reply.call);
+-                    self.fail(&address, error_text(payload));
+-                } else if !ok {
+-                    self.retire(reply.call);
++                if ok {
++                    return; // A subscription acknowledgement alone does not mean HID is ready.
++                }
++                self.retire(reply.call);
++                if let Some(op) = self.ops.get_mut(&address).filter(|op| op.call == reply.call) {
++                    // webOS may already be accepting an incoming connection. Keep its original
++                    // deadline and wait for the HID profile. Never issue another connect here.
++                    op.call = 0;
++                    if op.kind == OpKind::Connecting && !connection_in_progress(payload) {
++                        self.fail(&address, error_text(payload));
++                    }
+                 }
+             }
+             Purpose::Unblock => {
+@@ -410,7 +589,6 @@ impl Worker {
+                 let message = {
+                     let what = match what {
+                         "disconnect" => tr!("disconnect", "desconectar"),
+-                        "forget" => tr!("forget it", "olvidarlo"),
+                         "search" => tr!("search", "buscar"),
+                         "stop searching" => tr!("stop searching", "detener la búsqueda"),
+                         _ => tr!("cancel pairing", "cancelar el emparejamiento"),
+@@ -418,11 +596,13 @@ impl Worker {
+                     trf!("Couldn't {what}: {}", "No se pudo {what}: {}", error_text(payload))
+                 };
+                 match address {
+-                    Some(address) => self.fail(&address, message),
++                    Some(address) if what == "disconnect" && self.ops.get(&address).is_some_and(|op| op.kind == OpKind::Disconnecting) => self.fail(&address, message),
++                    Some(_) => eprintln!("bluetooth: {message}"),
+                     None => {
+                         eprintln!("bluetooth: {message}");
+                         if what == "search" {
+                             self.searching = None;
++                            self.pair_again = None;
+                         }
+                     }
+                 }
+@@ -431,13 +611,31 @@ impl Worker {
+     }
+ 
+     fn pair_reply(&mut self, call: u64, address: &str, payload: &Value) {
++        if self.ops.get(address).is_none_or(|op| op.kind != OpKind::Pairing || op.call != call) {
++            self.retire(call);
++            return;
++        }
+         let ok = payload["returnValue"].as_bool().unwrap_or(true);
++        // Try the Pair button on the existing entry first. Only the specific
++        // "already paired" refusal permits the confirmed fallback, never an arbitrary error.
++        if !ok && already_paired(payload)
++            && let Some(target) = self.pair_again.as_mut().filter(|t| t.saved.address == address && !t.replacing) {
++            target.replacing = true;
++            self.retire(call);
++            self.ops.remove(address);
++            self.check_pairing(address.to_owned());
++            return;
++        }
+         match payload["request"].as_str() {
+             Some("endPairing") => {
+                 self.retire(call);
+                 if ok {
+                     self.paired_here.insert(address.to_owned());
+-                    self.connect(address.to_owned(), false);
++                    self.ops.remove(address);
++                    self.request_connect(address.to_owned());
++                    if self.target() == Some(address) {
++                        self.pair_again = None;
++                    }
+                 } else {
+                     self.fail(address, error_text(payload));
+                 }
+@@ -456,6 +654,48 @@ impl Worker {
+         }
+     }
+ 
++    fn checking_pairing(&self) -> bool {
++        self.ops.values().any(|op| op.kind == OpKind::Checking)
++    }
++
++    fn check_failed(&mut self) {
++        if let Some(address) = self.target().filter(|_| self.checking_pairing()).map(str::to_owned) {
++            self.stop_searching();
++            self.failures.insert(address, tr!("Couldn't check the TV. Select Reconnect to retry.", "No se pudo consultar la TV. Elige Reconectar.").into());
++        }
++    }
++
++    fn continue_pairing(&mut self, check: bool) {
++        let Some(target) = self.pair_again.as_ref() else { return };
++        let address = target.saved.address.clone();
++        if self.known.iter().any(|k| k.address == address && k.connected) {
++            self.stop_searching();
++            self.cancel_check();
++        } else if check && self.checking_pairing() {
++            if self.saved_xbox(&address).is_none() {
++                self.stop_searching();
++            } else if target.replacing {
++                self.forget(address);
++            } else {
++                if let Some(op) = self.ops.remove(&address) {
++                    self.retire(op.call);
++                }
++                self.pair(address);
++            }
++        } else if self.searching.is_some() {
++            // Same name is insufficient, e.g. two Xbox controllers in the room. A controller
++            // advertising a new address can still be selected explicitly under Nearby.
++            if let Some(found) = self.known.iter().find(|k| k.address.eq_ignore_ascii_case(&address) && !k.paired && !k.connected && connects_by_itself(&k.name)) {
++                let address = found.address.clone();
++                if let Some(target) = &mut self.pair_again {
++                    target.saved.address.clone_from(&address);
++                }
++                self.stop_discovery();
++                self.pair(address);
++            }
++        }
++    }
++
+     /// Ends operations the device list shows are done.
+     fn settle(&mut self) {
+         let done: Vec<String> = self
+@@ -464,8 +704,9 @@ impl Worker {
+             .filter(|(address, op)| {
+                 let known = self.known.iter().find(|k| &k.address == *address);
+                 match op.kind {
+-                    OpKind::Pairing => false,
+-                    OpKind::Connecting => known.is_some_and(|k| k.connected),
++                    OpKind::Forgetting => false,
++                    OpKind::Pairing => known.is_some_and(|k| k.paired && k.connected),
++                    OpKind::Checking | OpKind::Waiting | OpKind::Connecting => known.is_some_and(|k| k.connected),
+                     OpKind::Disconnecting => known.is_none_or(|k| !k.connected),
+                 }
+             })
+@@ -481,32 +722,53 @@ impl Worker {
+ 
+     fn housekeep(&mut self, now: Instant) {
+         self.bus.tick();
+-        if self.searching.is_some_and(|since| now - since > SEARCH_FOR) {
++        if self.searching.is_some_and(|(since, _)| now - since > SEARCH_FOR) {
+             self.stop_searching();
+         }
+-        let stale: Vec<(String, Op)> = self
++        let due: Vec<(String, Op)> = self
+             .ops
+             .iter()
+-            .filter(|(_, op)| now - op.since > GIVE_UP_AFTER)
++            .filter(|(_, op)| now - op.since >= GIVE_UP_AFTER || (op.kind == OpKind::Waiting && now - op.since >= XBOX_GRACE))
+             .map(|(address, op)| (address.clone(), op.clone()))
+             .collect();
+-        for (address, op) in stale {
++        for (address, op) in due {
+             match op.kind {
++                OpKind::Checking => self.check_failed(),
++                OpKind::Forgetting => {
++                    self.retire(op.call);
++                    self.fail(&address, tr!("The TV didn't respond. Check the pairing and try again.", "La TV no respondió. Revisa el emparejamiento e inténtalo de nuevo.").into());
++                }
+                 OpKind::Pairing => {
+                     self.retire(op.call);
+                     self.once("adapter/cancelPairing", Some(&address), "cancel pairing");
+                     self.fail(&address, tr!("Pairing timed out. Put the controller back in pairing mode and try again.", "El emparejamiento tardó demasiado. Pon el control en modo de emparejamiento e inténtalo de nuevo.").into());
+                 }
+-                OpKind::Connecting => {
++                OpKind::Waiting if !self.streaming && now - op.since < GIVE_UP_AFTER => {
++                    self.connect(address, false, op.since);
++                }
++                OpKind::Waiting | OpKind::Connecting => {
+                     self.retire(op.call);
+-                    self.fail(&address, tr!("It didn't connect. Make sure it's on and in range.", "No se conectó. Revisa que esté encendido y cerca.").into());
++                    let message = if self.saved_xbox(&address).is_some() {
++                        tr!("Turn it on to retry. Paired elsewhere? Hold Pair.", "Enciéndelo para reintentar. ¿Lo usaste en otro equipo? Mantén el botón de emparejar.")
++                    } else {
++                        tr!("It didn't connect. Make sure it's on and in range.", "No se conectó. Revisa que esté encendido y cerca.")
++                    };
++                    self.fail(&address, message.into());
+                 }
+                 OpKind::Disconnecting => {
+                     self.ops.remove(&address);
+                 }
+             }
+         }
+-        if !self.streaming && now - self.last_reconnect > RECONNECT_EVERY {
++        let checking = self.pair_again.is_some() || self.ops.values().any(|op| {
++            !op.quiet && matches!(op.kind, OpKind::Waiting | OpKind::Connecting)
++        });
++        if !checking || self.streaming {
++            self.cancel_check();
++        } else if now - self.last_check >= (if self.refresh.is_some() { CHECK_TIMEOUT } else { CHECK_EVERY }) {
++            self.check_status(now);
++        }
++        if !self.streaming && self.pair_again.is_none() && !self.manual_operation() && now - self.last_reconnect > RECONNECT_EVERY {
+             self.last_reconnect = now;
+             let idle: Vec<String> = self
+                 .known
+@@ -516,11 +778,11 @@ impl Worker {
+                 .map(|k| k.address.clone())
+                 .collect();
+             for address in idle {
+-                self.connect(address, true);
++                self.connect(address, true, now);
+             }
+         }
+         // Not while the user pairs or connects something: its link could be the one that is closed.
+-        let by_hand = self.ops.values().any(|op| !op.quiet);
++        let by_hand = self.manual_operation();
+         if self.can_unblock && !by_hand && now - self.last_unblock >= UNBLOCK_EVERY {
+             let waiting = |k: &Known| k.paired && !k.connected && connects_by_itself(&k.name) && !self.seen_connected.contains(&k.address);
+             if self.known.iter().any(waiting) {
+@@ -569,12 +831,16 @@ impl Worker {
+     fn snapshot(&self) -> Snapshot {
+         let mut paired = Vec::new();
+         let mut nearby = Vec::new();
+-        for known in &self.known {
++        let missing = self.pair_again.as_ref().map(|p| &p.saved).filter(|saved| !self.known.iter().any(|k| k.address == saved.address));
++        for known in self.known.iter().chain(missing) {
++            let returning = self.target() == Some(&known.address);
+             let op = self.ops.get(&known.address).filter(|op| !op.quiet);
+             let status = match (self.failures.get(&known.address), op.map(|op| op.kind)) {
++                (_, Some(OpKind::Checking | OpKind::Forgetting)) => Status::Updating,
+                 (_, Some(OpKind::Pairing)) => Status::Pairing,
+-                (_, Some(OpKind::Connecting)) => Status::Connecting,
++                (_, Some(OpKind::Waiting | OpKind::Connecting)) => Status::Connecting,
+                 (_, Some(OpKind::Disconnecting)) => Status::Disconnecting,
++                (_, None) if returning => Status::Updating,
+                 (Some(failure), None) => Status::Failed(failure.clone()),
+                 (None, None) if known.connected => Status::Connected,
+                 (None, None) if known.paired => Status::Paired,
+@@ -582,7 +848,8 @@ impl Worker {
+             };
+             let controller = self.is_controller(known);
+             let device = Device { address: known.address.clone(), name: known.name.clone(), controller, status };
+-            if known.paired && controller {
++            let just_paired = self.paired_here.contains(&known.address) && device.status == Status::Connecting;
++            if returning || just_paired || (known.paired && controller) {
+                 paired.push(device);
+             } else if !known.paired && !known.name.is_empty() {
+                 nearby.push(device);
+@@ -590,14 +857,14 @@ impl Worker {
+         }
+         paired.sort_by(|a, b| (b.status == Status::Connected).cmp(&(a.status == Status::Connected)).then_with(|| a.name.cmp(&b.name)));
+         nearby.sort_by(|a, b| b.controller.cmp(&a.controller).then_with(|| a.name.cmp(&b.name)));
+-        Snapshot { unavailable: self.unavailable.clone(), searching: self.searching.is_some(), paired, nearby }
++        Snapshot { unavailable: self.unavailable.clone(), searching: self.searching.is_some(), pairing_again: self.pair_again.is_some(), paired, nearby }
+     }
+ }
+ 
+ fn known(device: &Value) -> Option<Known> {
+     let address = device["address"].as_str()?.to_owned();
+     let profiles = device["connectedProfiles"].as_array();
+-    let connected = profiles.is_some_and(|p| p.iter().any(|p| p == "hid"));
++    let connected = profiles.is_some_and(|p| p.iter().any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("hid"))));
+     Some(Known {
+         name: device["name"].as_str().unwrap_or_default().to_owned(),
+         paired: device["paired"].as_bool().unwrap_or(false),
+@@ -608,6 +875,19 @@ fn known(device: &Value) -> Option<Known> {
+     })
+ }
+ 
++fn already_paired(payload: &Value) -> bool {
++    match payload["errorCode"].as_i64() {
++        Some(code) => code == 13,
++        None => payload["errorText"].as_str().is_some_and(|text| text.trim().trim_end_matches('.').eq_ignore_ascii_case("Device is already paired")),
++    }
++}
++
++fn connection_in_progress(payload: &Value) -> bool {
++    let text = payload["errorText"].as_str().unwrap_or("").trim().trim_end_matches('.');
++    matches!(payload["errorCode"].as_i64(), Some(128 | 131)) ||
++        ["device is already connecting", "device is already connected", "already connected"].iter().any(|s| text.eq_ignore_ascii_case(s))
++}
++
+ fn error_text(payload: &Value) -> String {
+     match (payload["errorText"].as_str(), payload["errorCode"].as_i64()) {
+         (Some(text), _) => text.to_owned(),
+@@ -632,7 +912,7 @@ fn looks_like_controller(class: u32, name: &str) -> bool {
+ 
+ /// An Xbox controller calls the TV when it is switched on and never answers a call. Calling it keeps
+ /// the TV's side busy some 22 of every 31 seconds on the UM7400, where its own call goes unanswered.
+-fn connects_by_itself(name: &str) -> bool {
++pub fn connects_by_itself(name: &str) -> bool {
+     name.to_lowercase().contains("xbox")
+ }
+ 
+@@ -739,8 +1019,11 @@ mod fake {
+             let device = self.index(&payload);
+             match (method, device) {
+                 ("device/getStatus", _) => {
+-                    self.status = Some(call);
++                    let previous = self.status.replace(call);
+                     self.push_status();
++                    if payload["subscribe"] != true {
++                        self.status = previous;
++                    }
+                 }
+                 ("adapter/startDiscovery", _) => {
+                     self.send(call, json!({ "returnValue": true }));
+@@ -792,6 +1075,7 @@ mod fake {
+                         }
+                         None => {
+                             self.devices[device].paired = true;
++                            self.devices[device].connected = connects_by_itself(self.devices[device].name);
+                             self.send(call, json!({ "request": "endPairing", "returnValue": true }));
+                         }
+                     },
+@@ -905,6 +1189,265 @@ mod tests {
+         Known { address: address.into(), name: name.into(), paired: true, connected, class: 0x00_2508, linked: connected }
+     }
+ 
++    const XBOX: &str = "Xbox Wireless Controller";
++
++    fn xbox() -> Worker {
++        let (mut worker, _) = worker();
++        worker.known = vec![device("X", XBOX, false)];
++        worker.can_unblock = false; // The C9 build never sends HCI commands.
++        worker
++    }
++
++    fn devices(paired: bool, connected: bool) -> Value {
++        let profiles = if connected { vec!["hid"] } else { vec![] };
++        json!({"returnValue":true,"devices":[{"address":"X","name":XBOX,"paired":paired,"connectedProfiles":profiles}]})
++    }
++
++    fn respond(worker: &mut Worker, payload: Value) {
++        worker.reply(Reply { call: worker.ops["X"].call, payload });
++    }
++
++    fn checked(worker: &mut Worker, payload: Value) {
++        worker.reply(Reply { call: worker.refresh.expect("expected a fresh device check"), payload });
++    }
++
++    fn begin_replacement(worker: &mut Worker) {
++        worker.command(Command::PairAgain("X".into()));
++        checked(worker, devices(true, false));
++        assert_eq!(worker.ops["X"].kind, OpKind::Pairing);
++        respond(worker, json!({"returnValue":false,"errorCode":13}));
++        assert!(!worker.calls.values().any(|p| matches!(p, Purpose::Forget(_))));
++        checked(worker, devices(true, false));
++        assert_eq!(worker.ops["X"].kind, OpKind::Forgetting);
++    }
++
++    #[test]
++    fn saved_xbox_can_reconnect_without_changing_the_pairing() {
++        let mut worker = xbox();
++        worker.command(Command::Connect("X".into()));
++        let start = worker.ops["X"].since;
++        worker.housekeep(start + CHECK_EVERY);
++        assert_eq!(worker.ops["X"].kind, OpKind::Waiting);
++        checked(&mut worker, devices(true, true));
++        worker.housekeep(start + XBOX_GRACE);
++        assert_eq!(worker.snapshot().connected(), 1);
++        assert!(worker.ops.is_empty() && worker.calls.values().all(|p| matches!(p, Purpose::Status)));
++    }
++
++    #[test]
++    fn manual_reconnect_tries_once_and_does_not_extend_a_stuck_attempt() {
++        let mut worker = xbox();
++        worker.command(Command::Connect("X".into()));
++        let start = worker.ops["X"].since;
++        worker.housekeep(start + XBOX_GRACE);
++        let call = worker.ops["X"].call;
++        assert_ne!(call, 0);
++        worker.command(Command::Connect("X".into()));
++        assert_eq!(worker.ops["X"].call, call);
++        respond(&mut worker, json!({"returnValue":false,"errorText":"Device is already connecting"}));
++        worker.command(Command::Connect("X".into()));
++        worker.housekeep(start + GIVE_UP_AFTER);
++        assert!(matches!(worker.snapshot().paired[0].status, Status::Failed(_)));
++        assert!(worker.ops.is_empty() && worker.calls.values().all(|p| matches!(p, Purpose::Status)));
++        worker.command(Command::Connect("X".into()));
++        worker.reply(Reply { call, payload: json!({"returnValue":false,"errorCode":130}) });
++        assert_eq!(worker.ops["X"].kind, OpKind::Waiting);
++    }
++
++    #[test]
++    fn busy_and_already_connected_wait_for_hid_evidence() {
++        for error in [json!({"errorCode":128}), json!({"errorCode":131}), json!({"errorText":"Already connected."})] {
++            let mut worker = xbox();
++            worker.connect("X".into(), false, Instant::now());
++            let mut payload = error;
++            payload["returnValue"] = false.into();
++            respond(&mut worker, payload);
++            assert_eq!(worker.snapshot().paired[0].status, Status::Connecting);
++            worker.housekeep(Instant::now() + CHECK_EVERY);
++            let poll = worker.refresh.unwrap();
++            worker.reply(Reply { call: 1, payload: devices(true, true) });
++            worker.reply(Reply { call: poll, payload: devices(true, false) });
++            assert_eq!(worker.snapshot().connected(), 1);
++            assert!(worker.ops.is_empty() && worker.refresh.is_none());
++        }
++    }
++
++    #[test]
++    fn a_real_connection_error_is_still_visible() {
++        let mut worker = xbox();
++        worker.connect("X".into(), false, Instant::now());
++        respond(&mut worker, json!({"returnValue":false,"errorCode":130,"errorText":"Failed to connect"}));
++        assert_eq!(worker.snapshot().paired[0].status, Status::Failed("Failed to connect".into()));
++        worker.reply(Reply { call: 1, payload: devices(true, true) });
++        assert_eq!(worker.snapshot().connected(), 1);
++    }
++
++    #[test]
++    fn the_pair_button_tries_the_saved_entry_without_unpairing_first() {
++        let mut worker = xbox();
++        worker.command(Command::PairAgain("X".into()));
++        checked(&mut worker, devices(true, false));
++        assert!(matches!(worker.calls[&worker.ops["X"].call], Purpose::Pair(_)));
++        respond(&mut worker, json!({"returnValue":true,"request":"endPairing"}));
++        assert_eq!(worker.ops["X"].kind, OpKind::Waiting);
++        worker.reply(Reply { call: 1, payload: devices(true, true) });
++        assert_eq!(worker.snapshot().connected(), 1);
++        assert!(!worker.snapshot().pairing_again);
++        assert!(worker.calls.values().all(|p| matches!(p, Purpose::Status)));
++    }
++
++    #[test]
++    fn replacing_a_stale_pairing_only_targets_the_confirmed_address() {
++        let mut worker = xbox();
++        begin_replacement(&mut worker);
++        respond(&mut worker, json!({"returnValue":true}));
++        assert!(worker.snapshot().searching && worker.snapshot().pairing_again);
++        let other = json!({"devices":[{"address":"Y","name":XBOX,"paired":false}]});
++        worker.reply(Reply { call: 1, payload: other });
++        assert!(worker.ops.is_empty());
++        assert_eq!(worker.snapshot().paired[0].address, "X");
++        assert_eq!(worker.snapshot().paired[0].status, Status::Updating);
++        assert_eq!(worker.snapshot().nearby[0].address, "Y");
++        worker.reply(Reply { call: 1, payload: devices(false, false) });
++        assert_eq!(worker.ops["X"].kind, OpKind::Pairing);
++        assert_eq!(worker.snapshot().paired[0].status, Status::Pairing);
++        assert!(!worker.snapshot().searching);
++        respond(&mut worker, json!({"returnValue":true,"request":"endPairing"}));
++        assert_eq!(worker.snapshot().paired[0].status, Status::Connecting);
++        worker.reply(Reply { call: 1, payload: devices(true, true) });
++        assert_eq!(worker.snapshot().connected(), 1);
++        assert!(!worker.snapshot().pairing_again);
++    }
++
++    #[test]
++    fn a_repeated_already_paired_reply_cannot_loop_over_unpair() {
++        let mut worker = xbox();
++        begin_replacement(&mut worker);
++        respond(&mut worker, json!({"returnValue":true}));
++        worker.reply(Reply { call: 1, payload: devices(false, false) });
++        respond(&mut worker, json!({"returnValue":false,"errorCode":13}));
++        assert!(!worker.snapshot().pairing_again);
++        assert!(worker.ops.is_empty() && worker.refresh.is_none());
++        assert!(!worker.calls.values().any(|p| matches!(p, Purpose::Forget(_))));
++    }
++
++    #[test]
++    fn a_delayed_device_check_is_not_cancelled_at_each_tick() {
++        let mut worker = xbox();
++        worker.command(Command::PairAgain("X".into()));
++        let first = worker.refresh.unwrap();
++        worker.housekeep(worker.last_check + CHECK_EVERY * 2);
++        assert_eq!(worker.refresh, Some(first));
++        worker.housekeep(worker.last_check + CHECK_TIMEOUT);
++        assert_ne!(worker.refresh, Some(first));
++        assert!(!worker.calls.contains_key(&first));
++        checked(&mut worker, devices(true, true));
++        assert!(worker.ops.is_empty() && worker.refresh.is_none());
++    }
++
++    #[test]
++    fn streaming_cancels_the_queued_call_and_all_polling() {
++        let mut worker = xbox();
++        worker.command(Command::Connect("X".into()));
++        worker.housekeep(Instant::now() + CHECK_EVERY);
++        assert!(worker.refresh.is_some());
++        worker.command(Command::Streaming(true));
++        worker.command(Command::Connect("X".into()));
++        worker.command(Command::PairAgain("X".into()));
++        worker.housekeep(Instant::now() + GIVE_UP_AFTER * 2);
++        assert!(worker.ops.is_empty() && worker.refresh.is_none());
++        assert!(worker.calls.values().all(|p| matches!(p, Purpose::Status)));
++    }
++
++    #[test]
++    fn never_remove_a_controller_that_connected_during_the_prompt_or_recheck() {
++        for stage in 0..3 {
++            let mut worker = xbox();
++            if stage == 0 {
++                worker.reply(Reply { call: 1, payload: devices(true, true) });
++            }
++            worker.command(Command::PairAgain("X".into()));
++            if stage == 2 {
++                checked(&mut worker, devices(true, false));
++                respond(&mut worker, json!({"returnValue":false,"errorCode":13}));
++            }
++            if stage > 0 {
++                let stale = worker.refresh.unwrap();
++                worker.reply(Reply { call: 1, payload: devices(true, true) });
++                worker.reply(Reply { call: stale, payload: devices(true, false) });
++            }
++            assert_eq!(worker.snapshot().connected(), 1);
++            assert!(!worker.snapshot().pairing_again);
++            assert!(worker.calls.values().all(|p| matches!(p, Purpose::Status)));
++        }
++    }
++
++    #[test]
++    fn failed_check_or_authentication_never_erases_a_bond() {
++        for initial in [true, false] {
++            let mut worker = xbox();
++            worker.command(Command::PairAgain("X".into()));
++            if initial {
++                checked(&mut worker, json!({"returnValue":false}));
++            } else {
++                checked(&mut worker, devices(true, false));
++                respond(&mut worker, json!({"returnValue":false,"errorCode":11,"errorText":"Authentication rejected"}));
++            }
++            assert!(worker.snapshot().unavailable.is_none());
++            assert!(matches!(worker.snapshot().paired[0].status, Status::Failed(_)));
++            assert!(worker.ops.is_empty() && worker.calls.values().all(|p| matches!(p, Purpose::Status)));
++        }
++    }
++
++    #[test]
++    fn leaving_the_screen_or_starting_a_game_stops_the_follow_up_scan() {
++        for command in [Command::Close, Command::Streaming(true)] {
++            for when in 0..3 {
++                let mut worker = xbox();
++                if when == 0 {
++                    worker.command(Command::PairAgain("X".into()));
++                } else {
++                    begin_replacement(&mut worker);
++                    if when == 2 {
++                        respond(&mut worker, json!({"returnValue":true}));
++                    }
++                }
++                worker.command(command.clone());
++                if when == 1 {
++                    respond(&mut worker, json!({"returnValue":true}));
++                }
++                worker.housekeep(Instant::now() + CHECK_EVERY * 2);
++                worker.reply(Reply { call: 1, payload: devices(false, false) });
++                assert!(worker.ops.is_empty());
++                assert!(!worker.snapshot().pairing_again && !worker.snapshot().searching);
++                assert!(worker.refresh.is_none());
++            }
++        }
++    }
++
++    #[test]
++    fn busy_is_not_a_failed_connection() {
++        let (mut worker, _rx) = worker();
++        worker.known = vec![device("X", "Xbox Wireless Controller", false)];
++        worker.connect("X".into(), false, Instant::now());
++        let call = worker.ops["X"].call;
++        worker.reply(Reply { call, payload: json!({
++            "returnValue": false, "errorCode": 128, "errorText": "Device is already connecting"
++        }) });
++        assert_eq!(worker.snapshot().paired[0].status, Status::Connecting);
++    }
++
++    #[test]
++    fn a_connection_announced_before_end_pairing_needs_no_second_connect() {
++        let (mut worker, _rx) = worker();
++        worker.command(Command::Pair("X".into()));
++        let call = worker.ops["X"].call;
++        worker.known = vec![device("X", "Xbox Wireless Controller", true)];
++        worker.reply(Reply { call, payload: json!({"request":"endPairing", "returnValue":true}) });
++        assert_eq!(worker.snapshot().connected(), 1);
++        assert!(!worker.calls.values().any(|p| matches!(p, Purpose::Connect(_))));
++    }
++
+     #[test]
+     fn an_xbox_controller_is_unblocked_until_it_has_connected_once() {
+         let (mut worker, _replies) = worker();
 diff --git a/crates/gfn-app/src/main.rs b/crates/gfn-app/src/main.rs
 index 3547a45..3f616c3 100644
 --- a/crates/gfn-app/src/main.rs
@@ -759,7 +1690,7 @@ index 0000000..c5045d9
 +    }
 +}
 diff --git a/crates/gfn-app/src/ui/mod.rs b/crates/gfn-app/src/ui/mod.rs
-index 6cf9bc6..7ea7c35 100644
+index 6cf9bc6..3fbe96a 100644
 --- a/crates/gfn-app/src/ui/mod.rs
 +++ b/crates/gfn-app/src/ui/mod.rs
 @@ -25,6 +25,7 @@ use crate::session::{self, Profile, Stats, Takeover};
@@ -770,7 +1701,15 @@ index 6cf9bc6..7ea7c35 100644
  mod detail;
  mod diagnostics;
  pub mod hints;
-@@ -231,6 +232,7 @@ pub struct App {
+@@ -134,6 +135,7 @@ enum Action {
+     EndSession,
+     Takeover(Takeover),
+     Bluetooth(Command),
++    AskPairAgain(String),
+     /// Ask before signing out.
+     AskSignOut,
+     /// The account picker, over a library that did not load.
+@@ -231,6 +233,7 @@ pub struct App {
      plan: Option<account::Plan>,
      /// The Diagnostics window, open over Settings.
      diagnostics: Option<Diagnostics>,
@@ -778,7 +1717,7 @@ index 6cf9bc6..7ea7c35 100644
      /// The language the library was loaded in.
      library_language: Language,
      runtime: MediaRuntime,
-@@ -320,6 +322,7 @@ impl App {
+@@ -320,6 +323,7 @@ impl App {
              regions: Vec::new(),
              plan: None,
              diagnostics: None,
@@ -786,7 +1725,7 @@ index 6cf9bc6..7ea7c35 100644
              library_language: lang::current(),
              runtime,
              updates,
-@@ -417,6 +420,7 @@ impl App {
+@@ -417,6 +421,7 @@ impl App {
                      hdr: true,
                  });
                  self.stats = Some(Stats {
@@ -794,7 +1733,7 @@ index 6cf9bc6..7ea7c35 100644
                      fps: Some(118.6),
                      bitrate_mbps: Some(71.4),
                      ping_ms: Some(14.0),
-@@ -448,13 +452,19 @@ impl App {
+@@ -448,13 +453,19 @@ impl App {
                  self.screen = Screen::Settings;
                  self.settings_tab = SettingsTab::Account;
              }
@@ -815,7 +1754,7 @@ index 6cf9bc6..7ea7c35 100644
                  self.diagnostics = Some(Diagnostics::preview());
              }
              "accounts" => {
-@@ -493,7 +503,7 @@ impl App {
+@@ -493,7 +504,7 @@ impl App {
              }
              other => {
                  return Err(format!(
@@ -824,7 +1763,7 @@ index 6cf9bc6..7ea7c35 100644
                  ));
              }
          }
-@@ -526,6 +536,10 @@ impl App {
+@@ -526,6 +537,10 @@ impl App {
          self.is_streaming() && self.menu.is_none()
      }
  
@@ -835,15 +1774,19 @@ index 6cf9bc6..7ea7c35 100644
      pub fn mark_dirty(&mut self) {
          self.dirty = true;
      }
-@@ -581,6 +595,7 @@ impl App {
-             Update::Bluetooth(snapshot) => self.controllers = snapshot,
+@@ -578,9 +593,10 @@ impl App {
+                 }
+             },
+             Update::Session(progress) => self.session_progress(progress, input),
+-            Update::Bluetooth(snapshot) => self.controllers = snapshot,
++            Update::Bluetooth(snapshot) => self.update_controllers(snapshot),
              Update::Releases { newer, installable } => self.found_releases(newer, installable),
              Update::Install(progress) => self.install_progress(progress),
 +            Update::Renewal(status) => self.renewal.finished(status),
          }
      }
  
-@@ -756,6 +771,22 @@ impl App {
+@@ -756,6 +772,22 @@ impl App {
                      return;
                  }
                  self.screen = Screen::Library;
@@ -866,7 +1809,15 @@ index 6cf9bc6..7ea7c35 100644
                  let error = error.map(|message| self.slow_down_if_refused().unwrap_or(message));
                  self.menu = error.map(|message| {
                      Menu::problem(tr!("The session ended", "La sesión terminó"), &message, vec![("OK".into(), Action::CloseMenu)], Action::CloseMenu)
-@@ -1521,14 +1552,14 @@ impl App {
+@@ -1163,6 +1195,7 @@ impl App {
+                 }
+             }
+             Action::Bluetooth(command) => self.bluetooth.send(command),
++            Action::AskPairAgain(address) => self.menu = Some(pair_again_menu(address)),
+             Action::Provider(answer) => {
+                 let (prompt, status) = match answer {
+                     ProviderAnswer::Pick(idp) => (ProviderPrompt::Pick(idp), tr!("Signing in", "Iniciando sesión")),
+@@ -1521,14 +1554,14 @@ impl App {
      fn draw_stats(&mut self, window: &mut Window) {
          let rows = stats_rows(self.profile.as_ref(), self.stats.as_ref());
          // Below the start hint, which is centred along the top.
@@ -884,7 +1835,174 @@ index 6cf9bc6..7ea7c35 100644
              p.text(window, &value, x + w - 24.0, row_y, size, if *warn { WARN } else { TEXT }, true, Align::Right);
          }
      }
-@@ -1830,6 +1861,8 @@ impl App {
+@@ -1659,7 +1692,71 @@ struct Label {
+     heading: bool,
+ }
+ 
++fn controller_menu(device: bluetooth::Device) -> Option<Menu> {
++    let xbox = bluetooth::connects_by_itself(&device.name);
++    let address = device.address;
++    let mut items = Vec::new();
++    let mut message = "";
++    match device.status {
++        Status::Connected => items.push((tr!("Disconnect", "Desconectar").into(), Action::Bluetooth(Command::Disconnect(address.clone())))),
++        Status::Paired | Status::Failed(_) => {
++            let label = if xbox { tr!("Reconnect", "Reconectar") } else { tr!("Connect", "Conectar") };
++            items.push((label.into(), Action::Bluetooth(Command::Connect(address.clone()))));
++        }
++        Status::Connecting if xbox => return Some(pair_again_menu(address)),
++        _ => return None,
++    }
++    if xbox && device.status != Status::Connected {
++        message = tr!(
++            "Turn on the controller and choose Reconnect, even if the Xbox logo is flashing rapidly.",
++            "Enciende el control y elige Reconectar, incluso si el logo de Xbox parpadea rápido."
++        );
++        if matches!(device.status, Status::Failed(_)) {
++            items.push((tr!("Pair again…", "Volver a emparejar…").into(), Action::AskPairAgain(address.clone())));
++        }
++    }
++    items.push((tr!("Forget", "Olvidar").into(), Action::Bluetooth(Command::Forget(address))));
++    items.push((tr!("Cancel", "Cancelar").into(), Action::CloseMenu));
++    Some(Menu::new(device.name, message, items, Action::CloseMenu))
++}
++
++fn pair_again_menu(address: String) -> Menu {
++    Menu::new(
++        tr!("Pair with this TV again?", "¿Volver a emparejar con esta TV?"),
++        tr!(
++            "If the Xbox logo is flashing rapidly, choose Pair again. Otherwise, hold the small Pair button on top until it does. GFN may need to replace this controller’s saved pairing on the TV.",
++            "Si el logo de Xbox parpadea rápido, elige Volver a emparejar. Si no, mantén el botón de emparejar de arriba hasta que lo haga. GFN puede tener que renovar el emparejamiento de este control en la TV."
++        ),
++        vec![
++            (tr!("Pair again", "Volver a emparejar").into(), Action::Bluetooth(Command::PairAgain(address))),
++            (tr!("Cancel", "Cancelar").into(), Action::CloseMenu),
++        ],
++        Action::CloseMenu,
++    )
++}
++
+ impl App {
++    fn update_controllers(&mut self, snapshot: bluetooth::Snapshot) {
++        if matches!(self.screen, Screen::Controllers) {
++            // A successful incoming connection can overtake either the menu or the confirmation.
++            if let Some(menu) = &self.menu {
++                if menu.items.iter().any(|(_, action)| match action {
++                    Action::Bluetooth(Command::Connect(address) | Command::PairAgain(address)) =>
++                        snapshot.paired.iter().any(|d| d.address == *address && d.status == Status::Connected),
++                    _ => false,
++                }) {
++                    self.menu = None;
++                }
++            } else if let Some(previous) = self.controllers.paired.get(self.controllers_focus)
++                && previous.status == Status::Connecting && bluetooth::connects_by_itself(&previous.name)
++                && snapshot.paired.iter().any(|d| d.address == previous.address && matches!(d.status, Status::Failed(_))) {
++                // Only suggest a fresh pairing for the controller the user is still looking at.
++                self.menu = Some(pair_again_menu(previous.address.clone()));
++            }
++        }
++        self.controllers = snapshot;
++    }
++
+     fn open_controllers(&mut self) {
+         self.bluetooth.send(Command::Open);
+         self.controllers_focus = 0;
+@@ -1695,17 +1792,7 @@ impl App {
+             }
+             return;
+         }
+-        let first = match device.status {
+-            Status::Connected => (tr!("Disconnect", "Desconectar").to_owned(), Action::Bluetooth(Command::Disconnect(address.clone()))),
+-            Status::Paired | Status::Failed(_) => (tr!("Connect", "Conectar").to_owned(), Action::Bluetooth(Command::Connect(address.clone()))),
+-            _ => return,
+-        };
+-        self.menu = Some(Menu::new(
+-            device.name,
+-            "",
+-            vec![first, (tr!("Forget", "Olvidar").into(), Action::Bluetooth(Command::Forget(address))), (tr!("Cancel", "Cancelar").into(), Action::CloseMenu)],
+-            Action::CloseMenu,
+-        ));
++        self.menu = controller_menu(device);
+     }
+ 
+     fn controller_layout(&self) -> (Vec<Row>, Vec<Label>) {
+@@ -1729,7 +1816,7 @@ impl App {
+         section(&mut rows, &mut labels, &mut y, tr!("Your controllers", "Tus controles"), &snapshot.paired, tr!("None paired yet", "Ninguno emparejado todavía"));
+         let empty = if snapshot.searching { tr!("Looking for devices in pairing mode…", "Buscando dispositivos en modo de emparejamiento…") } else { tr!("Nothing found", "No se encontró nada") };
+         section(&mut rows, &mut labels, &mut y, tr!("Nearby", "Cercanos"), &snapshot.nearby, empty);
+-        if !snapshot.searching && snapshot.unavailable.is_none() {
++        if !self.controllers_busy() && snapshot.unavailable.is_none() {
+             rows.push(Row { rect: Rect::new(LIST_X, y, 360.0, 68.0), item: Item::Search });
+         }
+         // Keep the focused row on screen.
+@@ -1758,15 +1845,34 @@ impl App {
+         footer(p, window, tr!(&[(Key::Ok, "Select"), (Key::Back, "Exit")], &[(Key::Ok, "Elegir"), (Key::Back, "Salir")]));
+ 
+         let mut y = LIST_TOP;
+-        p.text(window, tr!("Pair a controller", "Emparejar un control"), MARGIN, y, 36.0, TEXT, true, Align::Left);
++        let xbox = snapshot.paired.iter().any(|d| d.status != Status::Connected && bluetooth::connects_by_itself(&d.name));
++        let (heading, steps): (&str, &[&str]) = if snapshot.pairing_again {
++            (tr!("Back to this TV", "Volver a esta TV"), &[
++                tr!("1. Keep the Xbox logo flashing rapidly.", "1. El logo de Xbox debe parpadear rápido."),
++                tr!("If it goes out, turn it on and hold Pair again.", "Si se apaga, enciéndelo y mantén el botón de emparejar."),
++                tr!("2. GFN will look for your controller.", "2. GFN buscará tu control."),
++                tr!("If you see your controller under Nearby, select it there.", "Si aparece tu control en Cercanos, elígelo allí."),
++            ])
++        } else if xbox {
++            (tr!("Xbox controller", "Control de Xbox"), &[
++                tr!("1. Turn it on and select Reconnect.", "1. Enciéndelo y elige Reconectar."),
++                tr!("If another device is using it, disconnect it there first.", "Si otro dispositivo lo está usando, desconéctalo allí primero."),
++                tr!("2. Still waiting?", "2. ¿Sigue sin conectarse?"),
++                tr!("Hold Pair on top of the controller until the Xbox logo flashes rapidly. Press OK on the saved controller to pair again.", "Mantén el botón de emparejar de arriba hasta que el logo parpadee rápido. Pulsa OK en el control guardado para volver a emparejar."),
++                tr!("New controller? Put it in pairing mode and select it under Nearby.", "¿Control nuevo? Ponlo en modo de emparejamiento y elígelo en Cercanos."),
++            ])
++        } else {
++            (tr!("Pair a controller", "Emparejar un control"), &[
++                tr!("1. Put the controller in pairing mode.", "1. Pon el control en modo de emparejamiento."),
++                tr!("Xbox: hold the pair button on top until the logo flashes fast.", "Xbox: mantén el botón de emparejar, arriba, hasta que el logo parpadee rápido."),
++                tr!("PlayStation: hold Share (Create) and PS until the light flashes.", "PlayStation: mantén Share (Create) y PS hasta que la luz parpadee."),
++                tr!("8BitDo, Switch Pro: hold the pair button.", "8BitDo, Switch Pro: mantén el botón de emparejar."),
++                tr!("2. Pick it under Nearby when it shows up.", "2. Elígelo en Cercanos cuando aparezca."),
++            ])
++        };
++        p.text(window, heading, MARGIN, y, 36.0, TEXT, true, Align::Left);
+         y += 70.0;
+-        for step in [
+-            tr!("1. Put the controller in pairing mode.", "1. Pon el control en modo de emparejamiento."),
+-            tr!("Xbox: hold the pair button on top until the logo flashes fast.", "Xbox: mantén el botón de emparejar, arriba, hasta que el logo parpadee rápido."),
+-            tr!("PlayStation: hold Share (Create) and PS until the light flashes.", "PlayStation: mantén Share (Create) y PS hasta que la luz parpadee."),
+-            tr!("8BitDo, Switch Pro: hold the pair button.", "8BitDo, Switch Pro: mantén el botón de emparejar."),
+-            tr!("2. Pick it under Nearby when it shows up.", "2. Elígelo en Cercanos cuando aparezca."),
+-        ] {
++        for &step in steps {
+             let indent = if step.as_bytes().get(1) == Some(&b'.') { 0.0 } else { 32.0 };
+             let color = if indent == 0.0 { TEXT } else { DIM };
+             y += p.paragraph(window, step, Rect::new(MARGIN + indent, y, 600.0 - indent, 200.0), 28.0, color, Align::Left) + 14.0;
+@@ -1804,9 +1910,12 @@ impl App {
+                     p.text(window, &name, row.rect.x + 32.0, row.rect.y + 10.0, 30.0, name_color, true, Align::Left);
+                     let (status, color) = match &device.status {
+                         Status::Connected => (tr!("Connected", "Conectado").to_owned(), ACCENT),
++                        Status::Paired if bluetooth::connects_by_itself(&device.name) => (tr!("Select to reconnect.", "Elige para reconectar.").to_owned(), DIM),
+                         Status::Paired => (tr!("Not connected. Turn it on, or select to connect.", "Desconectado. Enciéndelo, o elígelo para conectar.").to_owned(), DIM),
+                         Status::Nearby => (tr!("Select to pair", "Elígelo para emparejar").to_owned(), DIM),
++                        Status::Updating => (tr!("Updating pairing…", "Actualizando emparejamiento…").to_owned(), TEXT),
+                         Status::Pairing => (tr!("Pairing…", "Emparejando…").to_owned(), TEXT),
++                        Status::Connecting if bluetooth::connects_by_itself(&device.name) => (tr!("Connecting… Press OK if the logo flashes rapidly.", "Conectando… Pulsa OK si el logo parpadea rápido.").to_owned(), TEXT),
+                         Status::Connecting => (tr!("Connecting…", "Conectando…").to_owned(), TEXT),
+                         Status::Disconnecting => (tr!("Disconnecting…", "Desconectando…").to_owned(), TEXT),
+                         Status::Failed(message) => (message.clone(), WARN),
+@@ -1821,15 +1930,17 @@ impl App {
+ 
+     /// The controllers screen animates while it searches or something is in progress.
+     fn controllers_busy(&self) -> bool {
+-        self.controllers.searching
++        self.controllers.searching || self.controllers.pairing_again
+             || self.controllers.paired.iter().chain(&self.controllers.nearby).any(|d| {
+-                matches!(d.status, Status::Pairing | Status::Connecting | Status::Disconnecting)
++                matches!(d.status, Status::Updating | Status::Pairing | Status::Connecting | Status::Disconnecting)
+             })
+     }
+ }
  
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
  enum SettingRow {
@@ -893,7 +2011,7 @@ index 6cf9bc6..7ea7c35 100644
      Language,
      Resolution,
      FrameRate,
-@@ -1854,9 +1887,11 @@ impl SettingRow {
+@@ -1854,9 +1965,11 @@ impl SettingRow {
  
      fn label(self) -> &'static str {
          match self {
@@ -905,7 +2023,7 @@ index 6cf9bc6..7ea7c35 100644
              Self::Resolution => tr!("Resolution", "Resolución"),
              Self::FrameRate => tr!("Frame rate", "Cuadros por segundo"),
              Self::Bitrate => tr!("Maximum bitrate", "Bitrate máximo"),
-@@ -1874,8 +1909,10 @@ impl SettingRow {
+@@ -1874,8 +1987,10 @@ impl SettingRow {
  
      fn help(self) -> &'static str {
          match self {
@@ -916,7 +2034,7 @@ index 6cf9bc6..7ea7c35 100644
              Self::Resolution => tr!("The picture size the server streams. 1440p and 4K need a membership that includes them; otherwise the server picks the closest size it allows. 4K also needs H.265 or AV1.", "El tamaño de imagen que envía el servidor. 1440p y 4K requieren una membresía que los incluya; si no, el servidor usa el más cercano que permita. 4K necesita además H.265 o AV1."),
              Self::FrameRate => tr!("Frames per second. 120 fps shows the picture sooner, even on a 60 Hz TV. Only what your TV can play at this resolution is offered; the membership and the game can lower it.", "La fluidez de la imagen. 120 fps muestra la imagen antes, incluso en una TV de 60 Hz. Solo se ofrece lo que tu TV puede reproducir en esta resolución; la membresía y el juego pueden bajarlo."),
              Self::Bitrate => tr!("The most data the stream may use. Higher is sharper but needs a steadier network; on weak Wi-Fi, 20 Mbps or less avoids stutter.", "El máximo de datos que puede usar la transmisión. Más alto se ve más nítido, pero necesita una red más estable; con Wi-Fi débil, 20 Mbps o menos evita tirones."),
-@@ -1915,9 +1952,9 @@ impl SettingsTab {
+@@ -1915,9 +2030,9 @@ impl SettingsTab {
  
      fn rows(self) -> &'static [SettingRow] {
          match self {
@@ -928,7 +2046,7 @@ index 6cf9bc6..7ea7c35 100644
              Self::Account => &[],
          }
      }
-@@ -1927,9 +1964,9 @@ const TABS_Y: f32 = 178.0;
+@@ -1927,9 +2042,9 @@ const TABS_Y: f32 = 178.0;
  const TAB_W: f32 = 300.0;
  const TAB_H: f32 = 70.0;
  /// Room for the help below even the longest section.
@@ -941,7 +2059,7 @@ index 6cf9bc6..7ea7c35 100644
  const SETTINGS_W: f32 = CANVAS_W - 2.0 * MARGIN;
  /// From the centre of a value to its arrows; region names need the room.
  const SETTINGS_ARROW: f32 = 230.0;
-@@ -2087,6 +2124,7 @@ impl App {
+@@ -2087,6 +2202,7 @@ impl App {
      fn setting_value(&self, row: SettingRow) -> String {
          let s = &self.stream_settings;
          match row {
@@ -949,7 +2067,7 @@ index 6cf9bc6..7ea7c35 100644
              SettingRow::Diagnostics => tr!("Create a report", "Crear un informe").to_owned(),
              SettingRow::VibrationTest => tr!("Vibrate now", "Vibrar ahora").to_owned(),
              SettingRow::Language => s.language.name().to_owned(),
-@@ -2094,6 +2132,7 @@ impl App {
+@@ -2094,6 +2210,7 @@ impl App {
                  let (_, english, spanish) = hints::CHOICES.iter().find(|(value, ..)| *value == s.buttons).unwrap_or(&hints::CHOICES[0]);
                  tr!(*english, *spanish).to_owned()
              }
@@ -957,7 +2075,7 @@ index 6cf9bc6..7ea7c35 100644
              SettingRow::Resolution => settings::RESOLUTIONS
                  .iter()
                  .find(|(value, _)| *value == s.resolution)
-@@ -2131,11 +2170,13 @@ impl App {
+@@ -2131,11 +2248,13 @@ impl App {
          let before = self.stream_settings.clone();
          let s = &mut self.stream_settings;
          match row {
@@ -971,7 +2089,7 @@ index 6cf9bc6..7ea7c35 100644
              SettingRow::Resolution => {
                  let values = s.resolutions();
                  s.resolution = next(&values, s.resolution.as_str(), forward, wrap).to_owned();
-@@ -2188,7 +2229,7 @@ impl App {
+@@ -2188,7 +2307,7 @@ impl App {
          // only the row changed here is saved as shown.
          let mut saved = self.stream_settings.clone();
          let chosen = self.load_settings();
@@ -980,7 +2098,7 @@ index 6cf9bc6..7ea7c35 100644
              saved.resolution = chosen.resolution;
              saved.fps = chosen.fps;
          }
-@@ -2349,16 +2390,19 @@ impl App {
+@@ -2349,16 +2468,19 @@ impl App {
              below = rect.y + rect.h;
          }
  
@@ -1002,7 +2120,7 @@ index 6cf9bc6..7ea7c35 100644
                  let mut note = tr!("Changes apply to the next game you start.", "Los cambios se aplican al próximo juego que inicies.").to_owned();
                  if row == SettingRow::Region && let Some(lowest) = &lowest_ping_note {
                      note = format!("{lowest} {note}");
-@@ -2491,15 +2535,16 @@ fn stats_rows(profile: Option<&Profile>, stats: Option<&Stats>) -> Vec<(&'static
+@@ -2491,15 +2613,16 @@ fn stats_rows(profile: Option<&Profile>, stats: Option<&Stats>) -> Vec<(&'static
              rows.push((tr!("Server", "Servidor"), server.join(" · "), false));
          }
      }
@@ -1028,7 +2146,7 @@ index 6cf9bc6..7ea7c35 100644
      }
      let mut bitrate = number(stats.bitrate_mbps, 1, "Mbps");
      if let (Some(_), Some(max)) = (stats.bitrate_mbps, profile.and_then(|p| p.max_bitrate_mbps)) {
-@@ -2522,11 +2567,22 @@ fn stats_rows(profile: Option<&Profile>, stats: Option<&Stats>) -> Vec<(&'static
+@@ -2522,11 +2645,22 @@ fn stats_rows(profile: Option<&Profile>, stats: Option<&Stats>) -> Vec<(&'static
          let lag = stats.display_lag_ms.map(|ms| ms as f64);
          rows.push((tr!("Display lag", "Retraso de pantalla"), number(lag, 0, "ms"), lag.is_some_and(|ms| ms > 100.0)));
      }
@@ -1052,6 +2170,31 @@ index 6cf9bc6..7ea7c35 100644
  }
  
  /// How to reach the menu during a stream, for the device in hand. Statistics and the keyboard are
+@@ -2560,6 +2694,24 @@ fn spinner(p: &mut Painter, window: &mut Window, cx: f32, cy: f32, t: f32) {
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn the_saved_xbox_starts_with_reconnect_and_only_replaces_a_pairing_on_confirmation() {
++        let device = |status| bluetooth::Device {
++            address: "X".into(), name: "Xbox Wireless Controller".into(), controller: true, status,
++        };
++        let initial = controller_menu(device(Status::Paired)).unwrap();
++        assert_eq!(initial.items[initial.focus].1, Action::Bluetooth(Command::Connect("X".into())));
++        assert!(initial.items.iter().all(|(_, action)| !matches!(action, Action::Bluetooth(Command::PairAgain(_)))));
++        let waiting = controller_menu(device(Status::Connecting)).unwrap();
++        assert_eq!(waiting.back, Action::CloseMenu);
++        assert_eq!(waiting.items[waiting.focus].1, Action::Bluetooth(Command::PairAgain("X".into())));
++        let failed = controller_menu(device(Status::Failed("timeout".into()))).unwrap();
++        assert_eq!(failed.items[0].1, Action::Bluetooth(Command::Connect("X".into())));
++        assert_eq!(failed.items[1].1, Action::AskPairAgain("X".into()));
++        let connected = controller_menu(device(Status::Connected)).unwrap();
++        assert_eq!(connected.items[0].1, Action::Bluetooth(Command::Disconnect("X".into())));
++        assert!(controller_menu(device(Status::Updating)).is_none());
++    }
+ 
+     #[test]
+     fn the_vibration_test_says_when_nothing_can_vibrate() {
 diff --git a/crates/gfn-input/src/evdev.rs b/crates/gfn-input/src/evdev.rs
 index 958d722..1dc6e28 100644
 --- a/crates/gfn-input/src/evdev.rs
@@ -2336,7 +3479,7 @@ index 7eb6360..560f881 100644
      fn only_pictures_larger_or_faster_than_full_hd_at_60_declare_an_envelope() {
          assert!(!needs_envelope(1920, 1080, 60));
 diff --git a/pkg/appinfo.json b/pkg/appinfo.json
-index c4ea15b..f010008 100644
+index c4ea15b..bac1557 100644
 --- a/pkg/appinfo.json
 +++ b/pkg/appinfo.json
 @@ -1,11 +1,11 @@
@@ -2345,7 +3488,7 @@ index c4ea15b..f010008 100644
 -  "version": "1.4.3",
 -  "vendor": "GFNwebOS",
 +  "id": "local.gfn.c9test",
-+  "version": "1.4.11",
++  "version": "1.4.12",
 +  "vendor": "Thomas Jongstra",
    "type": "native",
    "main": "gfn-app",

@@ -5,7 +5,7 @@ umask 077
 export COPYFILE_DISABLE=1
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 dir="$root/build"
-name=local.gfn.c9test_1.4.11_arm.ipk
+name=local.gfn.c9test_1.4.12_arm.ipk
 ipk="${1:-$dir/$name}"
 tools="${2:-$dir/webOS-tools.tar.gz}"
 styles=(eclipse swirl sunset orbit fold racing ribbon)
@@ -44,7 +44,7 @@ console.log('    static let node =', JSON.stringify(process.execPath))
 console.log('    static let iconDigests: [LauncherIcon: String] = [')
 for (const art of styles) {
     const app = JSON.parse(fs.readFileSync(stage+'/'+art+'.json'))
-    if (app.id !== 'local.gfn.c9test' || app.version !== '1.4.11' || app.title !== 'GFN' || app.main !== 'gfn-app' ||
+    if (app.id !== 'local.gfn.c9test' || app.version !== '1.4.12' || app.title !== 'GFN' || app.main !== 'gfn-app' ||
         app.icon !== 'c9-'+art+'-80.png' || app.largeIcon !== 'c9-'+art+'-130.png' ||
         app.extraLargeIcon !== 'c9-'+art+'-256.png') throw Error('Wrong TV build for '+art)
     const file = art === 'eclipse' ? name : art+'/'+name
@@ -61,8 +61,11 @@ iconutil -c icns "$stage/C9.iconset" -o "$res/C9.icns"
 compiler=(swiftc -module-cache-path "$dir/modules" -parse-as-library -swift-version 5 -O)
 "${compiler[@]}" Sources/Worker.swift -o "$app/Contents/Helpers/GFNRefresh"
 "${compiler[@]}" Sources/{Setup,Renewal,Pairing,Window}.swift "$dir/BuildInfo.swift" -o "$app/Contents/MacOS/C9Setup"
-codesign --force --sign - --timestamp=none "$app/Contents/Helpers/GFNRefresh"
-codesign --force --sign - --timestamp=none "$app"
+# Reuse a local signing identity across builds when provided. An ad hoc
+# signature identifies just this build, so Keychain may ask again on updates.
+identity="${GFN_SIGNING_IDENTITY:--}"
+codesign --force --sign "$identity" --timestamp=none "$app/Contents/Helpers/GFNRefresh"
+codesign --force --sign "$identity" --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
 dest="$dir/GFN Installer.app"
 if [[ -e "$dest" ]]; then mv "$dest" "$stage/previous.app"; fi

@@ -22,7 +22,13 @@ Use this route on **Windows, Linux or Mac**. You only need the computer for setu
 
 ### Controller missing?
 
-In **GFN**, open **Controllers**. On a Bluetooth Xbox controller, hold the Pair button until the Xbox logo flashes quickly, then select the controller on screen. If it fails to reconnect after a full restart, try pairing it again here.
+In **GFN → Controllers**, use the TV remote to select your Xbox controller. **Reconnect** and **Pair again** for saved Xbox controllers are available from GFN 1.4.12.
+
+- **First time on this TV** — Hold the small **Pair** button on the top edge of the controller until the Xbox logo flashes rapidly. Select the controller under **Nearby**.
+- **Already listed under Your controllers** — Turn it on and choose **Reconnect**, even if the logo is flashing rapidly. Leave **Forget** alone. If a computer, phone or tablet is still using the controller, disconnect it there first.
+- **Still connecting** — Hold **Pair** until the logo flashes rapidly. If it’s already flashing rapidly, skip that step. Press **OK** on the same row and choose **Pair again**. GFN can also offer this after a failed reconnect. **Back** dismisses the prompt.
+
+Some [Xbox controllers remember one Bluetooth device at a time](https://news.xbox.com/en-us/2021/11/17/november-xbox-update/). Pairing with another device can replace the TV’s pairing, even if that device is off now. **Pair again** lets GFN replace this controller’s saved TV pairing if necessary. If the controller appears as a new device, choose it under **Nearby**. Verify that the Xbox light stays on and the D-pad moves the selection.
 
 ## Keep Developer Mode active
 
@@ -66,7 +72,7 @@ The helper contacts LG directly using the [webOS Dev Manager approach](https://g
 
 ## Pick a Home icon
 
-The TV download uses **Ribbon**. In [GFN Installer](../README.md#1-choose-your-download) 1.4.7 on Mac, choose **Ribbon** at the right of the row to match it, or pick any of the seven designs. The installer remembers your last successful choice and sends only that package to the TV.
+The TV download uses **Ribbon**. In [GFN Installer](../README.md#1-choose-your-download) on Mac, choose **Ribbon** at the right of the row to match it, or pick any of the seven designs. The installer remembers your last successful choice and sends only that package to the TV.
 
 | Eclipse | Green G | Sunset | Orbit | Folded G | Racing | **Ribbon** |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -76,14 +82,16 @@ The TV download uses **Ribbon**. In [GFN Installer](../README.md#1-choose-your-d
 
 Close any running game. In Dev Manager, [install the latest TV package](#install-with-webos-dev-manager) to use Ribbon. To keep a different design, reconnect with GFN Installer, choose the icon and select **Install and open**. Automatic player updates are disabled.
 
-Version 1.4.11 updates versions 1.4.4 through 1.4.10 in place. The new name on TV Home is **GFN**. The internal ID stays the same to preserve your existing installation.
+Version 1.4.12 updates versions 1.4.4 through 1.4.11 in place. The name on TV Home is **GFN**. The internal ID stays the same to preserve your existing installation.
 
 The original **GFN webOS (dev)** app has its own ID and data. If detected, the installer offers to remove only `io.github.gfnwebos` version 0.2.0 after the TV accepts the new app’s launch request. Sign out of the old account first. Uninstalling an app can leave data outside its installation directory.
 
 ## What gets saved
 
-- **TV address.** After a successful connection the Mac remembers the IP in preferences. If you saved your TV in an older installer, click **Use saved TV** once with both fields empty.
-- **Passphrase.** **Save passphrase in Keychain** is on by default. Click **Connect** to try the saved passphrase silently. If macOS needs approval, enter the TV code and select **Connect once** to keep the saved copy unchanged, or choose **Unlock saved TV** to let macOS ask. Use **Connect and save** to replace a saved code. The eye shows the code for 15 seconds or until you switch apps. Uncheck the box to keep only the IP. **Forget TV** clears both. Neither action stops weekly renewal.
+- **TV address.** The Mac remembers the IP in preferences after you connect. Reading the address needs no Keychain access. If an older installer saved your TV and both fields are empty, choose **Use saved TV**.
+- **Passphrase.** With **Save passphrase in Keychain** on, GFN Installer 1.4.9 and later request the saved TV pairing at launch. The installer checks that the saved code belongs to the displayed IP. Six dots next to **Edit** mean you can click **Connect**. If you cancel, choose **Unlock saved TV** to retry or type the TV code manually.
+- **Keychain prompts.** Enter your Mac password only in the macOS dialog. Check that the request is from **GFN Installer** for **GFN Installer — TV pairing**. If you trust this build, [**Always Allow**](https://support.apple.com/guide/mac-help/kychn002/mac) lets it reuse that item. **Allow** grants temporary access and macOS can ask twice for the same item. A new locally signed build may ask again.
+- **Changing a code.** Click the eye to reveal it for 15 seconds or until you switch apps. Choose **Edit** to enter a different code. **Connect once** leaves the saved code unchanged. **Connect and save** updates it after a successful connection. Uncheck **Save passphrase in Keychain** to keep only the IP. **Forget TV** clears both. Neither action stops weekly renewal.
 - **Renewal.** The helper stores a separate LG session token in the login Keychain. Its files are in `~/Library/Application Support/GFNWebOSCompanion/` and `~/Library/LaunchAgents/local.gfnweboscompanion.renewal.plist`.
 - **Sign-in.** Verify the NVIDIA sign-in page on your phone. The TV stores game-service sign-in data. Sign out before giving the TV away. The installer removes temporary connection files after setup, on timeout or on exit.
 
