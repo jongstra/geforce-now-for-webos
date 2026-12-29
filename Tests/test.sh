@@ -29,7 +29,7 @@ export GFN_TEST_RESPONSE=success
 "$here/worker-tests.sh"
 swiftc -parse-as-library -swift-version 5 -D TEST "$root/Sources/Worker.swift" -o "$scratch/worker"
 swiftc -parse-as-library -swift-version 5 -D TEST "$root/Sources/Setup.swift" \
-    "$root/Sources/Pairing.swift" "$root/Sources/Renewal.swift" "$root/Sources/Window.swift" \
+    "$root/Sources/Pairing.swift" "$root/Sources/MacUnlock.swift" "$root/Sources/Renewal.swift" "$root/Sources/Window.swift" \
     "$info" "$here/Integration.swift" -o "$scratch/test"
 cp "$here/launchctl-double.sh" "$scratch/launchctl"
 chmod 700 "$scratch/launchctl"

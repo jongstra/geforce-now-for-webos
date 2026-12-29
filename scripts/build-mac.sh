@@ -60,9 +60,8 @@ swiftc -module-cache-path "$dir/modules" scripts/Icon.swift -o "$stage/icon"
 iconutil -c icns "$stage/C9.iconset" -o "$res/C9.icns"
 compiler=(swiftc -module-cache-path "$dir/modules" -parse-as-library -swift-version 5 -O)
 "${compiler[@]}" Sources/Worker.swift -o "$app/Contents/Helpers/GFNRefresh"
-"${compiler[@]}" Sources/{Setup,Renewal,Pairing,Window}.swift "$dir/BuildInfo.swift" -o "$app/Contents/MacOS/C9Setup"
-# Reuse a local signing identity across builds when provided. An ad hoc
-# signature identifies just this build, so Keychain may ask again on updates.
+"${compiler[@]}" Sources/{Setup,Renewal,Pairing,MacUnlock,Window}.swift "$dir/BuildInfo.swift" -o "$app/Contents/MacOS/C9Setup"
+# Use a stable signing identity when provided. Local builds default to ad hoc signing.
 identity="${GFN_SIGNING_IDENTITY:--}"
 codesign --force --sign "$identity" --timestamp=none "$app/Contents/Helpers/GFNRefresh"
 codesign --force --sign "$identity" --timestamp=none "$app"

@@ -38,7 +38,7 @@ Open **Developer Mode** on the TV and check **Remain Session**. A full 1,000 hou
 | --- | --- |
 | **Manual** | Press **Extend** in LG Developer Mode while online, before time runs out. A 30-day reminder gives a buffer for a 1,000-hour session. |
 | **TV launch check** (experimental) | If you open GFN regularly, turn on **Settings → General → Renew on launch** in GFN. No computer needed. |
-| **Weekly Mac backup** | Useful for long breaks. Check **Renew Developer Mode weekly from this Mac** after connecting, or choose **Enable weekly Mac renewal** on the Done screen after installation. |
+| **Weekly Mac backup** | Useful for long breaks. Enable weekly renewal when you connect or on the Done screen after installation. |
 
 **If time runs out**, LG no longer lets you extend that session. The next reboot disables Developer Mode and removes apps installed through it. Re-enable Developer Mode, restart the TV, enable Key Server, reconnect and reinstall. Set up renewal again. LG also lists ten TV reboots without network access as a reason Developer Mode turns off. [LG’s session rules](https://webostv.developer.lge.com/develop/getting-started/developer-mode-app)
 
@@ -62,13 +62,21 @@ If the TV can read its LG session, GFN requests an extension silently every full
 
 ### Weekly Mac backup
 
-After installation, click **Enable weekly Mac renewal** on the Done screen. Pairing lasts ten minutes from connection. If it has expired, enable **Key Server** on the TV, reconnect, check **Renew Developer Mode weekly from this Mac**, leave old-app removal unchecked and click **Renew only**. This leaves the TV app in place.
+**Already on?** Just click **Install and open**. Updates keep your schedule. Starting with GFN Installer 1.4.10, the review screen shows the status and last successful renewal. In earlier versions, leave **Refresh weekly renewal from this Mac** unchecked to keep your current setup.
+
+**First time or inactive?** Select **Enable weekly Mac renewal** or **Restore weekly Mac renewal**. You can also do this on the Done screen for ten minutes after connecting. To set it up without reinstalling, connect with **Key Server** on, select weekly renewal, leave old-app removal unchecked and click **Renew only**.
 
 The Mac asks LG for an extension when you enable renewal. After success, a background helper checks at login and daily at 12:15 local time. It requests another extension after seven days and retries on later checks if needed. One macOS user can manage one TV.
 
-After setup, the TV and Mac do not need to be on at the same time. The installer can be closed. The helper exits after each check. Sign in to the Mac and keep it online regularly. Check the last successful renewal in the installer. If it falls behind, choose **Renew now** or use **Extend** on the TV before expiry. Turning off Mac renewal leaves the TV setting unchanged, and vice versa.
+After setup, the TV and Mac do not need to be on at the same time. Close the installer and keep your Mac signed in and online regularly. The helper exits after each check. If renewal falls behind, you can still press **Extend** on the TV before expiry.
 
-The helper contacts LG directly using the [webOS Dev Manager approach](https://github.com/webosbrew/dev-manager-desktop/blob/v1.99.22/src/app/info/renew-script/renew-script.sh.ts). LG can change the service. Before deleting the installer, choose **Turn off renewal** to remove the helper, schedule and renewal token.
+In GFN Installer 1.4.10 or later, choose **Manage** next to the weekly status.
+
+- **Renew now** requests an extension using the Mac’s saved LG session.
+- **Use connected TV…** appears after connecting. Use it to switch TVs or replace the saved LG session after signing in again.
+- **Turn off…** asks before removing the Mac schedule, helper and renewal token. The saved TV pairing and **Renew on launch** setting stay unchanged.
+
+The helper contacts LG directly using the [webOS Dev Manager approach](https://github.com/webosbrew/dev-manager-desktop/blob/v1.99.22/src/app/info/renew-script/renew-script.sh.ts). LG can change the service.
 
 ## Pick a Home icon
 
@@ -88,10 +96,25 @@ The original **GFN webOS (dev)** app has its own ID and data. If detected, the i
 
 ## What gets saved
 
-- **TV address.** The Mac remembers the IP in preferences after you connect. Reading the address needs no Keychain access. If an older installer saved your TV and both fields are empty, choose **Use saved TV**.
-- **Passphrase.** With **Save passphrase in Keychain** on, GFN Installer 1.4.9 and later request the saved TV pairing at launch. The installer checks that the saved code belongs to the displayed IP. Six dots next to **Edit** mean you can click **Connect**. If you cancel, choose **Unlock saved TV** to retry or type the TV code manually.
-- **Keychain prompts.** Check that **GFN Installer** is asking for **GFN Installer — TV pairing** or the older **GFN C9 Installer — TV pairing**. Enter your login Keychain password only in the macOS dialog. **Allow** is temporary and macOS may ask twice for the same item. If you trust this build, choose [**Always Allow**](https://support.apple.com/guide/mac-help/kychn002/mac) on the first prompt to remember access. A [new build](build-tv.md#keychain-access-across-local-builds) may ask again.
-- **Changing a code.** Click the eye to reveal it for 15 seconds or until you switch apps. Choose **Edit** to enter a different code. **Connect once** leaves the saved code unchanged. **Connect and save** updates it after a successful connection. Uncheck **Save passphrase in Keychain** to keep only the IP. **Forget TV** clears both. Neither action stops weekly renewal.
+GFN Installer remembers the TV address in Mac preferences. **Remember passphrase with Mac unlock** is checked by default on supported Macs. If you turn it off, it stays off until you turn it back on. Enter your Mac password only in a macOS dialog.
+
+### Use one Mac unlock
+
+1. **First connection** — Enter the TV address and the six characters shown in Developer Mode. Leave **Remember passphrase with Mac unlock** checked and click **Connect and save**. The installer saves only a verified code. You can stop at the icon screen.
+2. **Next time** — Click **Unlock with Mac** and use Touch ID or your Mac password. Six dots mean the code is ready. Click **Connect**. Cancelling leaves it locked.
+3. **To lock again** — Click **Lock** or close the window. To try it from the icon screen, click **Back** first. No TV update is needed.
+
+Mac unlock keeps an encrypted file at `~/Library/Application Support/GFN Installer/TVPairing.v1` using this Mac’s [Secure Enclave](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave). On a different Mac, set it up again. When Mac unlock is unavailable you can still connect manually.
+
+**Upgrading to installer 1.4.14** — Existing Mac unlock pairings work as before. If you only used Keychain, enter the TV code once to set up Mac unlock. The installer no longer reads, updates or deletes old Keychain entries named **GFN Installer — TV pairing** or **GFN C9 Installer — TV pairing**.
+
+### Changing or removing a saved code
+
+- **Enter code** or **Edit** lets you type a code. **Connect once** keeps the saved pairing. **Connect and save** replaces it after successful verification.
+- Uncheck **Remember passphrase with Mac unlock** to remove the encrypted code and keep the IP. **Forget TV** also removes the IP. Neither changes weekly renewal.
+
+### Other data
+
 - **Renewal.** The helper stores a separate LG session token in the login Keychain. Its files are in `~/Library/Application Support/GFNWebOSCompanion/` and `~/Library/LaunchAgents/local.gfnweboscompanion.renewal.plist`.
 - **Sign-in.** Verify the NVIDIA sign-in page on your phone. The TV stores game-service sign-in data. Sign out before giving the TV away. The installer removes temporary connection files after setup, on timeout or on exit.
 

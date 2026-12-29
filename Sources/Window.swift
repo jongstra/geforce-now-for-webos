@@ -2,12 +2,6 @@ import Foundation
 import SwiftUI
 import AppKit
 
-#if TEST
-private let installerDefaults: UserDefaults? = nil
-#else
-private let installerDefaults: UserDefaults? = .standard
-#endif
-
 enum Step { case pair, review, done }
 @MainActor final class Wizard: ObservableObject {
     static let shared = Wizard()
@@ -18,65 +12,97 @@ enum Step { case pair, review, done }
     @Published var details = ""
     @Published var stage = Step.pair
     @Published var opened = false
-    @Published var artwork = LauncherIcon.preferred(installerDefaults?.string(forKey:"launcherIconV2"))
+    @Published var artwork: LauncherIcon
     @Published var hasOriginal = false
     @Published var removeOld = false
-    @Published var renew = false
+    @Published var enableOnInstall = false
     @Published var oldResult = ""
-    @Published var renewalLine = ""
-    @Published var managed = false
-    @Published var confirmed = false
-    @Published var remember = installerDefaults?.object(forKey: "rememberPairing") as? Bool ?? true
+    @Published private(set) var weekly: WeeklyRenewal = .off
+    @Published private(set) var remember: Bool
     @Published var passphraseVisible = false
-    @Published private(set) var lastAddress = installerDefaults?.string(forKey:"lastTVAddress") ?? ""
-    @Published var hasPairing = installerDefaults?.bool(forKey:"hasSavedTVPairing") ?? false
-    // A successful connection only needs a write if its details changed.
-    // Reuse the already-unlocked pair for a retry or Back in this window.
-    private let pairing = PairingStore()
+    @Published private(set) var lastAddress: String
+    @Published private var savedAddress: String
+    @Published private(set) var hasPairing = false
+    @Published private var enteringCode = false
+    let schedule: Renewal
+    private let installerDefaults: UserDefaults?
+    private let pairing: PairingStore
     private var remembered: TVPairing?
     private var pairingRequest: UUID?
+    private var initialized = false
+
+    private init(schedule: Renewal, defaults: UserDefaults?, pairing: PairingStore) {
+        self.schedule = schedule
+        self.installerDefaults = defaults
+        self.pairing = pairing
+        artwork = LauncherIcon.preferred(defaults?.string(forKey:"launcherIconV2"))
+        remember = defaults?.object(forKey:"rememberPairing") as? Bool ?? true
+        lastAddress = defaults?.string(forKey:"lastTVAddress") ?? ""
+        savedAddress = defaults?.string(forKey:"macUnlockTVAddress") ?? ""
+    }
+
     #if TEST
+    convenience init(testRoot: URL = FileManager.default.temporaryDirectory, defaults: UserDefaults? = nil,
+                     pairing: PairingStore? = nil) {
+        self.init(schedule:Renewal(testRoot:testRoot), defaults:defaults, pairing:pairing ?? PairingStore())
+    }
+    var macAvailable = true
     var pairingAccesses: [Int] { [pairing.reads, pairing.writes] }
     func cancelNextUnlock() { pairing.cancelNextRead = true }
     func removeTestPairing() throws { try pairing.forget() }
+    #else
+    convenience init() { self.init(schedule:Renewal(), defaults:.standard, pairing:PairingStore()) }
+    let macAvailable = MacUnlock.available
     #endif
 
-    private var autofilledAddress: String?
-    private var initialized = false
+    // Keep the 1.4.12+ Mac unlock record and address hint. An address alone
+    // never means we have a passphrase or permission to retrieve one.
+    var canRemember: Bool { remember && macAvailable }
+    var canUseSaved: Bool { canRemember && hasPairing && ip == savedAddress }
+    var macPairingReady: Bool { canUseSaved && remembered?.address == ip }
+    var usingSavedPassphrase: Bool {
+        macPairingReady && !enteringCode && remembered?.passphrase == code
+    }
+    var showUnlock: Bool { canUseSaved && remembered == nil && !enteringCode && code.isEmpty }
+    var canConnect: Bool { localAddress(ip) && validCode(code) }
+    var manualOverride: Bool {
+        canRemember && hasPairing && !code.isEmpty && (remembered?.address != ip || remembered?.passphrase != code)
+    }
+    var connectLabel: String {
+        if manualOverride { return "Connect once" }
+        return canRemember && !hasPairing ? "Connect and save" : "Connect"
+    }
+    var pairingHelp: String {
+        if !macAvailable { return "Mac unlock is unavailable. Enter the TV code to connect without saving it. Any saved pairing stays unchanged." }
+        if !remember { return "This Mac remembers only the TV address. Enter the six characters from Developer Mode each time." }
+        if showUnlock { return "Use Touch ID or your Mac password to fill the saved code. Choose Enter code to connect manually." }
+        if usingSavedPassphrase { return "Your TV passphrase stays unlocked until you lock it or close this window." }
+        if manualOverride { return "Connect once keeps the saved pairing. Connect and save replaces it after a successful connection." }
+        if canUseSaved { return "Enter the six characters from Developer Mode or choose Use saved TV." }
+        if hasPairing { return "The saved pairing belongs to another TV address. Enter this TV’s code to connect." }
+        return "Enter the six characters from Developer Mode. Next time, use Touch ID or your Mac password."
+    }
 
-    // Preferences contain only the address and a hint that this TV was saved.
-    // Always check the binding inside Keychain before using the saved passphrase.
-    private func saveAddress(_ value: String, paired: Bool) {
+    private func saveAddress(_ value: String) {
         lastAddress = value
-        hasPairing = paired
         if value.isEmpty { installerDefaults?.removeObject(forKey:"lastTVAddress") }
         else { installerDefaults?.set(value, forKey:"lastTVAddress") }
-        installerDefaults?.set(paired, forKey:"hasSavedTVPairing")
     }
-    var canUseSaved: Bool { remember && hasPairing && localAddress(ip) && ip == lastAddress }
-    var usingSavedPassphrase: Bool { autofilledAddress == ip && !code.isEmpty }
-    var locked: Bool { canUseSaved && remembered == nil }
-    var canConnect: Bool { localAddress(ip) && validCode(code) }
-    // A code typed in place of a saved credential is temporary unless the
-    // user explicitly chooses to replace the saved value.
-    var manualOverride: Bool { canUseSaved && !code.isEmpty && remembered?.passphrase != code }
-    var pairingHelp: String {
-        if manualOverride { return "Connect once leaves the saved passphrase unchanged. Connect and save updates it in Keychain." }
-        if pairingRequest != nil { return "If macOS asks, allow GFN Installer to read your saved TV pairing." }
-        if locked { return "Choose Unlock saved TV to try again, or enter the six characters from Developer Mode." }
-        if usingSavedPassphrase { return "TV passphrase filled from Keychain. If the code on the TV changed, select Edit." }
-        if canUseSaved { return "Enter the new code from Developer Mode or choose Use saved TV." }
-        return "This Mac remembers the IP after you connect. Enter the six characters exactly as shown on the TV."
+    private func savePairingAddress(_ value: String) {
+        hasPairing = !value.isEmpty
+        savedAddress = value
+        if value.isEmpty { installerDefaults?.removeObject(forKey:"macUnlockTVAddress") }
+        else { installerDefaults?.set(value, forKey:"macUnlockTVAddress") }
     }
     func rememberConnectedTV(_ pair: TVPairing, once: Bool = false) throws {
         if once { return }
-        guard remember else { saveAddress(pair.address, paired:false); return }
+        saveAddress(pair.address)
+        guard canRemember else { return }
         if remembered != pair {
-            do { try pairing.save(pair) }
-            catch { saveAddress(pair.address, paired:false); throw error }
+            try pairing.save(pair, replacing:hasPairing)
             remembered = pair
         }
-        saveAddress(pair.address, paired:true)
+        savePairingAddress(pair.address)
     }
     private func fill(_ saved: TVPairing) {
         guard ip.isEmpty || ip == saved.address else {
@@ -84,18 +110,18 @@ enum Step { case pair, review, done }
             return
         }
         remembered = saved
-        if !hasPairing || saved.address != lastAddress { saveAddress(saved.address, paired:true) }
+        if saved.address != savedAddress { savePairingAddress(saved.address) }
+        if saved.address != lastAddress { saveAddress(saved.address) }
         address = saved.address
         passphraseVisible = false
-        autofilledAddress = saved.address
+        enteringCode = false
         code = saved.passphrase
     }
-    func loadPairing() async {
-        guard remember, !closed, !busy, stage == .pair, code.isEmpty else { return }
-        if let remembered { fill(remembered); return }
+    func unlockWithMac() async {
+        guard !closed, !busy, stage == .pair, showUnlock else { return }
         let request = UUID()
         pairingRequest = request
-        status = "Loading saved TV from Keychain…"
+        status = "Waiting for Mac unlock…"
         passphraseVisible = false
         defer {
             if pairingRequest == request {
@@ -104,72 +130,83 @@ enum Step { case pair, review, done }
             }
         }
         do {
-            let result = try await pairing.read()
-            guard pairingRequest == request, !Task.isCancelled, !closed,
-                  remember, stage == .pair, code.isEmpty else { return }
+            let result = try await pairing.unlock()
+            guard pairingRequest == request, !Task.isCancelled, !closed, stage == .pair, showUnlock else { return }
             guard let saved = result else {
-                saveAddress(lastAddress, paired:false)
-                problem = "No saved TV in Keychain. Enter the details shown in Developer Mode."
+                savePairingAddress("")
+                problem = "No saved TV code found. Enter the code shown in Developer Mode."
                 return
             }
             fill(saved)
         } catch PairingAccess.cancelled {
-            // Keep the pairing. Only an explicit Unlock should request access again.
+            // Leave the code locked. A new click is required to try again.
         } catch {
             if pairingRequest == request && !Task.isCancelled { problem = error.localizedDescription }
         }
     }
+    func lockMacPairing() {
+        guard !busy, stage == .pair, usingSavedPassphrase else { return }
+        remembered = nil
+        passphraseVisible = false
+        code = ""
+    }
     func editPassphrase() {
         guard !busy, stage == .pair else { return }
         passphraseVisible = false
-        autofilledAddress = nil
+        enteringCode = true
         code = ""
+    }
+    func useSavedTV() {
+        guard !busy, !closed, stage == .pair, canUseSaved, code.isEmpty else { return }
+        enteringCode = false
+        passphraseVisible = false
+        if let remembered { fill(remembered) }
     }
     func togglePassphrase() {
         guard !busy, stage == .pair else { return }
         passphraseVisible.toggle()
     }
-    func start() async {
+    func start() {
         closed = false
         guard !initialized else { return }
         initialized = true
         updateStatus()
-        if localAddress(lastAddress) { address = lastAddress }
-        if canUseSaved { await loadPairing() }
+        hasPairing = pairing.hasRecord
+        if !localAddress(savedAddress) { savedAddress = "" }
+        // A missing hint can be recovered from the record after authentication.
+        if canRemember && hasPairing { address = savedAddress }
+        else if localAddress(lastAddress) { address = lastAddress }
     }
     func changeAddress(_ value: String) {
+        let wasFilled = usingSavedPassphrase
         address = value
         passphraseVisible = false
-        if let saved = autofilledAddress, saved != ip {
-            editPassphrase()
-        } else if canUseSaved, code.isEmpty, let remembered, remembered.address == ip {
-            fill(remembered)
-        }
+        enteringCode = false
+        if wasFilled && remembered?.address != ip { code = "" }
+        if canUseSaved, code.isEmpty, let remembered, remembered.address == ip { fill(remembered) }
+    }
+    private func removeSavedCode() throws {
+        if hasPairing { try pairing.forget() }
+        if usingSavedPassphrase { code = "" }
+        remembered = nil
+        enteringCode = false
+        passphraseVisible = false
+        savePairingAddress("")
     }
     func forgetTV() {
         guard !busy else { return }
-        passphraseVisible = false
         do {
-            if remember { try pairing.forget() }
-            remembered = nil
-            saveAddress("", paired:false)
-            autofilledAddress = nil
+            try removeSavedCode()
+            saveAddress("")
             address = ""
             code = ""
         } catch { problem = error.localizedDescription }
     }
     func setRemember(_ value: Bool) {
         guard !busy, value != remember else { return }
-        passphraseVisible = false
-        // Previous versions may have a Keychain record without a preference hint.
         if !value {
-            do {
-                try pairing.forget()
-                remembered = nil
-                saveAddress(lastAddress, paired:false)
-                if autofilledAddress != nil { code = "" }
-                autofilledAddress = nil
-            } catch { problem = error.localizedDescription; return }
+            do { try removeSavedCode() }
+            catch { problem = error.localizedDescription; return }
         }
         remember = value
         installerDefaults?.set(value, forKey:"rememberPairing")
@@ -180,29 +217,16 @@ enum Step { case pair, review, done }
         if canUseSaved, let remembered { fill(remembered) }
     }
 
-    #if TEST
-    let schedule: Renewal
-    init(testRoot: URL = FileManager.default.temporaryDirectory) { schedule = Renewal(testRoot:testRoot) }
-    #else
-    let schedule = Renewal()
-    #endif
     @Published var session: TVSession?
+    // Installing an update must never refresh or remove an existing Mac schedule.
+    var shouldEnroll: Bool { enableOnInstall && !weekly.isOn }
     func updateStatus() {
-        managed = schedule.configured || schedule.installed
-        confirmed = schedule.configured && schedule.loaded
-        guard confirmed else {
-            renewalLine = managed ? "Weekly Mac renewal is inactive." : "Renewal from this Mac is off."
-            return
-        }
-        if let status = schedule.status, let t = status.lastSuccess {
-            let when = Date(timeIntervalSince1970: t).formatted(date: .abbreviated, time:.shortened)
-            renewalLine = (status.ok ? "Weekly Mac renewal on. Last success " : "Mac retry pending. Last success ") + when
-        } else {
-            renewalLine = "Check your TV. No successful Mac renewal on record."
-        }
+        let current = schedule.weekly
+        if current.isOn || current.hasSetup != weekly.hasSetup { enableOnInstall = false }
+        weekly = current
     }
     func manage(disable: Bool) {
-        guard !busy else { return }
+        guard !busy, disable ? weekly.hasSetup : weekly.isOn else { return }
         let scheduler = schedule
         status = disable ? "Removing the schedule and Keychain entry…" : "Requesting an extension from LG…"
         DispatchQueue.global(qos:.userInitiated).async {
@@ -227,9 +251,9 @@ enum Step { case pair, review, done }
     }
     func windowClosed() {
         passphraseVisible = false
+        enteringCode = false
         remembered = nil
         code = ""
-        autofilledAddress = nil
         initialized = false
         if pairingRequest != nil { pairingRequest = nil; status = "" }
         closed = true
@@ -268,12 +292,12 @@ enum Step { case pair, review, done }
     }
     func reset() {
         passphraseVisible = false
-        autofilledAddress = nil
+        enteringCode = false
         clearSession()
         code = ""
         hasOriginal = false
         removeOld = false
-        renew = false
+        enableOnInstall = false
         status = ""
         stage = .pair
     }
@@ -299,7 +323,6 @@ enum Step { case pair, review, done }
         guard validCode(code) else { return }
         let host = ip, pass = code, resources = Bundle.main.resourceURL!
         code = ""
-        autofilledAddress = nil
         status = "Checking the installer files…"
         DispatchQueue.global(qos: .userInitiated).async {
             do {
@@ -333,17 +356,16 @@ enum Step { case pair, review, done }
         }
     }
     func install(renewOnly: Bool = false) {
-        guard !busy, stage == .review, let active = takeSession() else { return }
+        guard !busy, stage == .review else { return }
+        if enableOnInstall { updateStatus() }
+        guard !renewOnly || (shouldEnroll && !removeOld), let active = takeSession() else { return }
         let deadline = expiresAt
         let artwork = self.artwork
-        let enroll = renew || renewOnly, erase = removeOld && hasOriginal, scheduler = schedule
+        let enroll = shouldEnroll, erase = removeOld && hasOriginal, scheduler = schedule
         status = renewOnly ? "Checking the session…" : "Sending GFN to your TV…"
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                if !renewOnly {
-                    try active.install(icon:artwork)
-                    installerDefaults?.set(artwork.rawValue, forKey:"launcherIconV2")
-                }
+                if !renewOnly { try active.install(icon:artwork) }
                 var notice = ""
                 if enroll {
                     DispatchQueue.main.async { self.status = "Requesting renewal from LG…" }
@@ -364,8 +386,12 @@ enum Step { case pair, review, done }
                     self.updateStatus()
                     self.opened = launched
                     self.oldResult = old
-                    if !renewOnly { self.remembered = nil; self.stage = .done }
-                    if !enroll && !self.confirmed {
+                    if !renewOnly {
+                        self.installerDefaults?.set(artwork.rawValue, forKey:"launcherIconV2")
+                        self.remembered = nil
+                        self.stage = .done
+                    }
+                    if !enroll && !self.weekly.isOn {
                         self.hold(active, until:deadline)
                     } else {
                         active.clear()
@@ -380,7 +406,16 @@ enum Step { case pair, review, done }
         }
     }
     func enableWeeklyRenewal() {
-        guard !busy, stage == .done, !confirmed, let active = takeSession() else { return }
+        guard stage == .done, !weekly.isOn else { return }
+        saveRenewalSession()
+    }
+    func replaceWeeklySession() {
+        guard stage == .review, weekly.isOn else { return }
+        saveRenewalSession()
+    }
+    private func saveRenewalSession() {
+        guard !busy, let active = takeSession() else { return }
+        let keepPairing = stage == .review
         let scheduler = schedule, deadline = expiresAt
         status = "Requesting renewal from LG…"
         DispatchQueue.global(qos:.userInitiated).async {
@@ -389,19 +424,20 @@ enum Step { case pair, review, done }
                 guard ContinuousClock.now < deadline else {
                     throw SetupFailure("The connection expired. Reconnect to enable renewal.")
                 }
-                // Fetch only on explicit opt-in. The helper needs no TV files.
                 let token = try active.renewalToken()
-                active.clear()
+                if !keepPairing { active.clear() }
                 try scheduler.enable(token:token)
                 notice = ""
             } catch {
-                active.clear()
+                if !keepPairing { active.clear() }
                 notice = "Mac renewal setup failed. " + error.localizedDescription
             }
             DispatchQueue.main.async {
                 self.updateStatus()
                 self.problem = notice
                 self.status = ""
+                // Changing the LG session must not extend the TV pairing deadline.
+                if keepPairing { self.hold(active, until:deadline) }
             }
         }
     }
@@ -425,9 +461,57 @@ struct ActionStyle: ButtonStyle {
             .opacity(configuration.isPressed ? 0.8 : 1)
     }
 }
+extension WeeklyRenewal {
+    var title: String {
+        switch self {
+        case .off: return "Weekly Mac renewal is off"
+        case .inactive: return "Weekly Mac renewal is inactive"
+        case .on: return "Weekly Mac renewal is on"
+        }
+    }
+
+    var needsAttention: Bool {
+        switch self {
+        case .off: return false
+        case .inactive: return true
+        case .on(let result): return result?.ok != true || result?.lastSuccess == nil
+        }
+    }
+
+    var detail: String? {
+        switch self {
+        case .off: return nil
+        case .inactive: return "This Mac is set up but can’t renew automatically."
+        case .on(let result):
+            guard let result, let time = result.lastSuccess else {
+                return "No successful renewal recorded. Check Developer Mode on the TV."
+            }
+            let date = Date(timeIntervalSince1970:time).formatted(date:.abbreviated, time:.shortened)
+            return (result.ok ? "Last renewed " : "Last attempt failed. Last success ") + date
+        }
+    }
+}
 struct SetupWindow: View {
     @ObservedObject var model: Wizard
     @FocusState private var editingPassphrase: Bool
+    @State private var confirmRemoval = false
+    @State private var confirmReplacement = false
+    @State private var confirmForgetting = false
+    @State private var forgetAddress = false
+    private func requestForget(address: Bool) {
+        if model.hasPairing {
+            forgetAddress = address
+            confirmForgetting = true
+        } else if address { model.forgetTV() }
+        else { model.setRemember(false) }
+    }
+    private var enrollmentLabel: String {
+        model.weekly.hasSetup ? "Restore weekly Mac renewal" : "Enable weekly Mac renewal"
+    }
+    private var enrollmentInfo: some View {
+        Text("Optional backup. This Mac saves the LG session in Keychain and requests an extension now, then every seven days while online.")
+            .foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
+    }
     let guide = URL(string:"https://webostv.developer.lge.com/develop/getting-started/developer-mode-app")!
     let project = URL(string:"https://github.com/Maurxp/GFNwebOS/blob/v1.4.3/docs/TECHNICAL-NOTES.md#wi-fi")!
     var title: String {
@@ -475,6 +559,50 @@ struct SetupWindow: View {
         }.buttonStyle(.plain).accessibilityLabel(choice.title)
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
+    private var renewalStatus: some View {
+        let weekly = model.weekly
+        return HStack(spacing:13) {
+            Image(systemName:weekly.needsAttention ? "exclamationmark.triangle.fill" :
+                  (weekly.isOn ? "checkmark.circle.fill" : "clock"))
+                .foregroundStyle(weekly.needsAttention ? Color.orange : (weekly.isOn ? .green : .secondary))
+                .font(.system(size:17)).frame(width:24).accessibilityHidden(true)
+            VStack(alignment:.leading,spacing:4) {
+                Text(weekly.title).fontWeight(.semibold)
+                if let detail = weekly.detail {
+                    Text(detail).foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
+                }
+                if weekly.isOn && model.stage == .review {
+                    Text("Installing GFN keeps your current schedule.").foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength:6)
+            if weekly.isOn {
+                Menu("Manage") {
+                    Button("Renew now") { model.manage(disable:false) }
+                    if model.stage == .review {
+                        Button("Use connected TV…") { confirmReplacement = true }
+                    }
+                    Divider()
+                    Button("Turn off…",role:.destructive) { confirmRemoval = true }
+                }.fixedSize().accessibilityLabel("Manage weekly Mac renewal")
+            } else if weekly.hasSetup {
+                Button("Remove setup…") { confirmRemoval = true }
+            }
+        }
+        .disabled(model.busy)
+        .alert(weekly.isOn ? "Turn off weekly Mac renewal?" : "Remove the Mac renewal setup?",isPresented:$confirmRemoval) {
+            Button("Cancel",role:.cancel) {}
+            Button(weekly.isOn ? "Turn off" : "Remove",role:.destructive) { model.manage(disable:true) }
+        } message: {
+            Text("This removes the schedule, helper and saved LG session from this Mac. Your TV pairing and Renew on launch setting stay unchanged.")
+        }
+        .alert("Use the connected TV for weekly renewal?",isPresented:$confirmReplacement) {
+            Button("Cancel",role:.cancel) {}
+            Button("Use this TV") { model.replaceWeeklySession() }
+        } message: {
+            Text("This Mac can renew one TV. It will request an extension now and replace the saved LG session in Keychain with the connected TV’s session.")
+        }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 15) {
@@ -497,16 +625,21 @@ struct SetupWindow: View {
                         VStack(alignment:.leading,spacing:6) {
                             Text("TV passphrase").fontWeight(.medium)
                             HStack(spacing:6) {
-                                if model.usingSavedPassphrase {
+                                if model.showUnlock || model.usingSavedPassphrase {
                                     // A read-only value keeps Password AutoFill out of the saved-TV flow.
                                     HStack {
-                                        Text(model.passphraseVisible ? model.code : "••••••")
-                                            .monospaced().privacySensitive().accessibilityLabel("Saved TV passphrase")
+                                        if model.showUnlock {
+                                            Label("Locked", systemImage:"lock.fill").foregroundStyle(.secondary)
+                                        } else {
+                                            Text(model.passphraseVisible ? model.code : "••••••")
+                                                .monospaced().privacySensitive().accessibilityLabel("Saved TV passphrase")
+                                        }
                                         Spacer()
-                                        Button("Edit") {
+                                        Button(model.showUnlock ? "Enter code" : "Edit") {
                                             model.editPassphrase()
                                             editingPassphrase = true
-                                        }.buttonStyle(.link).accessibilityLabel("Edit TV passphrase")
+                                        }.buttonStyle(.link)
+                                            .accessibilityLabel(model.showUnlock ? "Enter TV code" : "Edit TV passphrase")
                                     }
                                     .padding(.horizontal,10).frame(height:30)
                                     .background(.quaternary.opacity(0.5),in:RoundedRectangle(cornerRadius:6))
@@ -522,29 +655,42 @@ struct SetupWindow: View {
                                     .textContentType(.oneTimeCode).autocorrectionDisabled()
                                     .accessibilityLabel("TV passphrase").focused($editingPassphrase)
                                 }
-                                let label = model.passphraseVisible ? "Hide passphrase" : "Show passphrase"
-                                Button(action:model.togglePassphrase) {
-                                    Image(systemName:model.passphraseVisible ? "eye.slash" : "eye")
-                                        .frame(width:28,height:28).contentShape(Rectangle())
-                                }.buttonStyle(.plain).help(label).accessibilityLabel(label)
+                                if !model.showUnlock {
+                                    let label = model.passphraseVisible ? "Hide passphrase" : "Show passphrase"
+                                    Button(action:model.togglePassphrase) {
+                                        Image(systemName:model.passphraseVisible ? "eye.slash" : "eye")
+                                            .frame(width:28,height:28).contentShape(Rectangle())
+                                    }.buttonStyle(.plain).help(label).accessibilityLabel(label)
+                                }
                             }
                         }.frame(width:198)
                     }.textFieldStyle(.roundedBorder).controlSize(.large).disabled(model.busy)
-                    HStack {
-                        Toggle("Save passphrase in Keychain",isOn:Binding(get:{model.remember},set:model.setRemember))
-                        Spacer()
-                        if model.canUseSaved && model.code.isEmpty && !model.busy {
-                            Button(model.locked ? "Unlock saved TV" : "Use saved TV") {
-                                Task { await model.loadPairing() }
-                            }
+                    HStack(spacing:10) {
+                        if model.macAvailable {
+                            Toggle("Remember passphrase with Mac unlock",isOn:Binding(get:{model.remember},set:{ value in
+                                if value { model.setRemember(true) } else { requestForget(address:false) }
+                            }))
+                        } else {
+                            Label("Manual entry",systemImage:"keyboard").foregroundStyle(.secondary)
                         }
-                        if !model.lastAddress.isEmpty {
-                            Button("Forget TV") { model.forgetTV() }
-                        } else if model.remember {
-                            Button("Use saved TV") { Task { await model.loadPairing() } }
-                                .disabled(!model.code.isEmpty || !model.ip.isEmpty)
+                        Spacer()
+                        if model.canUseSaved && !model.showUnlock && model.code.isEmpty && !model.busy {
+                            Button("Use saved TV") { model.useSavedTV() }
+                        }
+                        if !model.lastAddress.isEmpty || model.hasPairing {
+                            Button(model.hasPairing ? "Forget TV…" : "Forget TV") { requestForget(address:true) }
                         }
                     }.disabled(model.busy)
+                    .alert(forgetAddress ? "Forget this TV?" : "Remove the saved passphrase?",isPresented:$confirmForgetting) {
+                        Button("Cancel",role:.cancel) {}
+                        Button(forgetAddress ? "Forget TV" : "Remove passphrase",role:.destructive) {
+                            if forgetAddress { model.forgetTV() } else { model.setRemember(false) }
+                        }
+                    } message: {
+                        Text((forgetAddress ? "This removes the TV address and the Mac unlock passphrase." :
+                                "This removes the Mac unlock passphrase and keeps the TV address.") +
+                             " Weekly renewal stays unchanged.")
+                    }
                     Text(model.pairingHelp)
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
                 }
@@ -559,25 +705,27 @@ struct SetupWindow: View {
                             }
                         }
                     }
-                    item("shippingbox","GFN  ·  1.4.12","Sign-in is stored on the TV. Game mode and Wi-Fi Direct discovery may change during play. The app attempts to restore them on exit.")
+                    item("shippingbox","GFN for TV  ·  1.4.12","Sign-in is stored on the TV. Game mode and Wi-Fi Direct discovery may change during play. The app attempts to restore them on exit.")
                     if model.hasOriginal {
                         Toggle("Remove GFN webOS 0.2.0 after the new app opens",isOn:$model.removeOld)
                     }
                     Divider()
-                    Text("On the TV, turn on **GFN Settings → General → Renew on launch**.")
+                    Text("For renewal on the TV, enable **GFN → Settings → General → Renew on launch**.")
                         .fixedSize(horizontal:false, vertical:true)
-                    VStack(alignment:.leading,spacing:5) {
-                        Toggle(model.managed ? "Refresh weekly renewal from this Mac" : "Renew Developer Mode weekly from this Mac",isOn:$model.renew)
-                            .fontWeight(.semibold)
-                        Text("Optional backup. A helper stores the LG session in Keychain and checks daily and at login. This Mac needs internet access.")
-                            .foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
+                    if model.weekly.hasSetup { renewalStatus }
+                    if !model.weekly.isOn {
+                        VStack(alignment:.leading,spacing:5) {
+                            Toggle(enrollmentLabel,isOn:$model.enableOnInstall).fontWeight(.semibold)
+                            enrollmentInfo
+                        }
                     }
-                    Text("Pairing closes after 10 minutes.").font(.callout).foregroundStyle(.secondary)
+                    Text(model.macPairingReady ? "Mac unlock is set up. This connection closes after 10 minutes." : "This connection closes after 10 minutes.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }.disabled(model.busy)
             } else {
                 VStack(alignment:.leading,spacing:12) {
                     item("person.crop.circle", model.opened ? "Check GFN on your TV" : "Open GFN from TV Home","Verify the NVIDIA sign-in page on your phone. Turn off Key Server and leave Dev Mode Status on.")
-                    item("clock.arrow.circlepath","Renew Developer Mode on the TV","In GFN Settings → General, enable Renew on launch. GFN tries silently at each full start. Developer Mode may open once a week if needed.")
+                    item("clock.arrow.circlepath","Renew Developer Mode on the TV","In GFN Settings → General, Renew on launch runs at each full start. This is separate from weekly renewal on your Mac.")
                     item("gamecontroller","Connect your Xbox controller","In Controllers, select your saved Xbox controller and choose Reconnect. For a new one, hold Pair until the logo flashes rapidly and select it under Nearby.")
                     item("play.rectangle","Start with Balanced  ·  1080p60","Press the red button for stats. If audio skips, check Peak packet gap and Wi-Fi Direct.")
                     if !model.oldResult.isEmpty { Text(model.oldResult).foregroundStyle(.secondary) }
@@ -586,27 +734,18 @@ struct SetupWindow: View {
             if model.stage != .review {
                 Spacer(minLength:14)
                 VStack(alignment:.leading,spacing:8) {
-                    Label(model.renewalLine,systemImage:model.confirmed ? "clock.badge.checkmark" : "clock")
-                        .fontWeight(.medium)
-                    if model.stage == .done && !model.confirmed && !model.busy {
+                    renewalStatus
+                    if model.stage == .done && !model.weekly.isOn && !model.busy {
                         if model.session != nil {
-                            Text("This Mac saves your LG session in Keychain and requests renewal now, then weekly. Keep it online regularly.")
-                                .foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
-                            Button("Enable weekly Mac renewal") { model.enableWeeklyRenewal() }
+                            enrollmentInfo
+                            Button(enrollmentLabel) { model.enableWeeklyRenewal() }
                         } else {
                             Text("Turn Key Server back on and reconnect. Select weekly Mac renewal, then choose Renew only to skip installation.")
                                 .foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
                             Button("Reconnect to TV") { model.back() }
                         }
-                    }
-                    if model.managed {
-                        HStack {
-                            if model.confirmed { Button("Renew now") { model.manage(disable:false) } }
-                            Button("Turn off renewal") { model.manage(disable:true) }
-                        }.disabled(model.busy)
-                    } else if model.stage == .pair {
-                        Text("After connecting, you can add this Mac as a backup.")
-                            .foregroundStyle(.secondary)
+                    } else if model.stage == .pair && !model.weekly.isOn {
+                        Text("Connect to your TV to set up weekly renewal.").foregroundStyle(.secondary)
                     }
                 }
             }
@@ -620,14 +759,22 @@ struct SetupWindow: View {
                     Link(model.stage == .pair ? "LG setup guide" : "Wi-Fi notes", destination: model.stage == .pair ? guide : project)
                     Spacer()
                     if model.stage == .pair {
-                        if model.manualOverride {
-                            Button("Connect and save") { model.connect(updateSaved:true) }.disabled(!model.canConnect)
+                        if model.showUnlock {
+                            Button("Unlock with Mac") { Task { await model.unlockWithMac() } }
+                                .keyboardShortcut(.defaultAction).buttonStyle(ActionStyle())
+                        } else {
+                            if model.usingSavedPassphrase {
+                                Button("Lock") { model.lockMacPairing() }
+                                    .help("Lock the TV passphrase on this Mac")
+                            } else if model.manualOverride {
+                                Button("Connect and save") { model.connect(updateSaved:true) }.disabled(!model.canConnect)
+                            }
+                            Button(model.connectLabel) { model.connect() }
+                                .keyboardShortcut(.defaultAction).buttonStyle(ActionStyle())
+                                .disabled(!model.canConnect)
                         }
-                        Button(model.manualOverride ? "Connect once" : "Connect") { model.connect() }
-                            .keyboardShortcut(.defaultAction).buttonStyle(ActionStyle())
-                            .disabled(!model.canConnect)
                     } else if model.stage == .review {
-                        if model.renew && !model.removeOld {
+                        if model.shouldEnroll && !model.removeOld {
                             Button("Renew only") { model.install(renewOnly:true) }
                         }
                         Button("Back") { model.back() }
@@ -640,10 +787,13 @@ struct SetupWindow: View {
         }
         .padding(.horizontal,30).padding(.top,20).padding(.bottom,21)
         .frame(width:636,height:620,alignment:.topLeading)
-        .task { await model.start() }
+        .onAppear { model.start() }
         .onDisappear { model.windowClosed() }
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didResignActiveNotification)) { _ in
             model.passphraseVisible = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in
+            if !model.busy { model.updateStatus() }
         }
         .task(id:model.passphraseVisible) {
             guard model.passphraseVisible else { return }
@@ -662,8 +812,9 @@ struct SetupWindow: View {
 #if !TEST
 @main struct SetupApp: App {
     @NSApplicationDelegateAdaptor(Delegate.self) var delegate
+    private let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""
     var body: some Scene {
-        Window("GFN Installer",id:"main") { SetupWindow(model:Wizard.shared) }
+        Window("GFN Installer \(version)",id:"main") { SetupWindow(model:Wizard.shared) }
             .windowResizability(.contentSize)
             .restorationBehavior(.disabled)
     }

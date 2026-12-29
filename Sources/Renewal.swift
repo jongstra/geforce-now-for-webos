@@ -7,6 +7,21 @@ struct RenewalStatus: Decodable, Sendable {
     let ok: Bool
 }
 
+// A loaded schedule and a successful request to LG are separate facts.
+enum WeeklyRenewal {
+    case off, inactive, on(RenewalStatus?)
+
+    var isOn: Bool {
+        if case .on = self { return true }
+        return false
+    }
+
+    var hasSetup: Bool {
+        if case .off = self { return false }
+        return true
+    }
+}
+
 struct Renewal: Sendable {
     static let label = "local.gfnweboscompanion.renewal"
     let support: URL
@@ -60,6 +75,15 @@ struct Renewal: Sendable {
     }
     var loaded: Bool {
         (try? run(launchctl, ["print", domain + "/" + Self.label])) == 0
+    }
+
+    var weekly: WeeklyRenewal {
+        let hasJob = configured, hasHelper = installed
+        guard hasJob || hasHelper else { return .off }
+        guard hasJob, hasHelper, FileManager.default.isExecutableFile(atPath:binary.path), loaded else {
+            return .inactive
+        }
+        return .on(status)
     }
 
     private func worker(_ command: String, token: String? = nil) throws {

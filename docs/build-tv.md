@@ -27,15 +27,17 @@ open "build/GFN Installer.app"
 
 Keep Node.js installed for future TV connections. The Mac app is signed locally. [Continue with the TV](../README.md#2-connect-and-install-with-gfn-installer).
 
-### Keychain access across local builds
+### Mac unlock across local builds
 
-The default ad hoc signature changes when the installer changes. This can cause macOS to ask again for access to the saved TV pairing. If you already have a Mac code signing identity, use the same one for each build so macOS can [recognize the app across updates](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
+[Mac unlock](setup.md#use-one-mac-unlock) keeps the encrypted TV pairing on the same Mac across builds. The installer checks for the file at startup. Only **Unlock with Mac** requests authentication. For upgrades, preserve the `TVPairing.v1` format, the `macUnlockTVAddress` preference and the hardware protection settings.
+
+The default signature is local to this build. If you have a Mac code signing identity, you can [reuse it across builds](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
 
 ```sh
 GFN_SIGNING_IDENTITY="Your code signing identity" ./scripts/build-mac.sh
 ```
 
-The first switch to a different signature may still require approval. This optional step leaves Keychain permissions under your control.
+Weekly renewal uses a separate helper and LG session token in the login Keychain.
 
 ## Packages
 
@@ -56,7 +58,11 @@ file permissions, license files and matching executables across all seven packag
 If you have the original 1.4.12 IPK before the icon step from the same build, you can pass its path as
 an argument to compare the player binaries against it.
 
-Run `./Tests/test.sh` after building the installer. The tests use loopback ports 9991 and 9922 and simulate the TV, credentials, Keychain and launch services. They do not measure gaming performance.
+Run `./Tests/test.sh` after building the installer. The tests use loopback ports 9991 and 9922 and simulate the TV, credentials, authentication and launch services. They also check file permissions and link handling with temporary data. They do not measure gaming performance.
+
+On a Mac with a Secure Enclave, `GFN_TEST_SECURE_ENCLAVE=1 ./Tests/test.sh` also verifies that a temporary encrypted pairing requires authentication. Keep the screen unlocked during the test so macOS can create the temporary key. The check disables prompts and uses dummy data.
+
+To check the real prompt count, [set up Mac unlock](setup.md#use-one-mac-unlock). Click **Back** if you are at the icon screen. **Lock** should clear the filled code. Cancel **Unlock with Mac** and verify that the code stays locked. Try again and check for six dots after one successful authentication. Quit and reopen the installer to check that launch is quiet. No TV installation is needed.
 
 The TV build runs the package comparison automatically. To run the Rust tests, apply `tv/c9.patch` to a separate checkout of the pinned upstream revision and run `cargo +nightly-2026-10-08 test --package=gfn-app --features sim` there. The simulator needs the [upstream desktop dependencies](https://github.com/Maurxp/GFNwebOS/blob/v1.4.3/docs/BUILDING.md). Use `renewal::tests` after the command to run only the offline renewal tests.
 

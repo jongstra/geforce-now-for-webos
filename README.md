@@ -57,7 +57,7 @@ To reopen the installer, double-click `build/GFN Installer.app` in Finder.
 
 1. **TV** — Install [Developer Mode](https://webostv.developer.lge.com/develop/getting-started/developer-mode-app) from LG Content Store or Apps. Sign in, enable **Dev Mode Status** and let the TV restart.
 2. **TV** — Reopen Developer Mode, enable **Key Server** and leave the IP address and passphrase visible.
-3. **Mac** — Allow local network access. Enter the IP and six-character TV passphrase or [use your saved TV](docs/setup.md#what-gets-saved). Click **Connect**, check the TV details, pick an icon and click **Install and open**.
+3. **Mac** — Allow local network access. Enter the IP and six-character TV code or [unlock your saved TV](docs/setup.md#use-one-mac-unlock). Click **Connect and save** or **Connect**. Check the TV details, pick an icon and click **Install and open**.
 4. **TV** — Turn **Key Server** off. Leave **Dev Mode Status** on.
 
 ### 3. Start a game
