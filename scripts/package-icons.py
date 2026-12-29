@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build all launcher variants using exactly the tested player binaries."""
+"""Apply the six launcher designs without changing the player release."""
 import hashlib
 import importlib.util
 import io
@@ -12,7 +12,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = "local.gfn.c9test"
-VERSION = "1.4.6"
+VERSION = "1.4.7"
 DIR = f"usr/palm/applications/{APP}"
 PKG = f"usr/palm/packages/{APP}/packageinfo.json"
 COLORS = {
@@ -37,10 +37,12 @@ def build(source_root, ipk, out):
     control = contents(ipk, "control.tar.gz")["control"][0].decode()
     info = json.loads(original[f"{DIR}/appinfo.json"][0])
     package = json.loads(original[PKG][0])
-    if (info["id"], info["version"], info["main"]) != (APP, "1.4.4", "gfn-app") or package["id"] != APP:
-        raise ValueError("Expected the C9 1.4.4 player")
+    if ((info["id"], info["version"], info["main"]) != (APP, VERSION, "gfn-app") or
+            (package["id"], package["app"], package["version"]) != (APP, APP, VERSION) or
+            f"Version: {VERSION}" not in control.splitlines()):
+        raise ValueError(f"Expected the C9 {VERSION} player")
     keep = {key: pair for key, pair in original.items()
-            if key not in {PKG, f"{DIR}/appinfo.json", f"{DIR}/icon.png", f"{DIR}/largeIcon.png"}}
+            if key not in {f"{DIR}/appinfo.json", f"{DIR}/icon.png", f"{DIR}/largeIcon.png"}}
     for executable in ("gfn-app", "opennow-core"):
         if keep[f"{DIR}/{executable}"][1] != 0o755:
             raise ValueError("Missing TV executable")
@@ -48,7 +50,7 @@ def build(source_root, ipk, out):
         dest = out if style == "eclipse" else out / style
         dest.mkdir(parents=True, exist_ok=True)
         files = keep.copy()
-        metadata = dict(info, version=VERSION, iconColor=color)
+        metadata = dict(info, iconColor=color)
         for key, size in (("icon", 80), ("largeIcon", 130), ("extraLargeIcon", 256)):
             image = (ROOT / "tv/icons" / style / f"{size}.png").read_bytes()
             if image[:8] != b"\x89PNG\r\n\x1a\n" or struct.unpack(">IIBB", image[16:26]) != (size, size, 8, 2):
@@ -56,9 +58,8 @@ def build(source_root, ipk, out):
             metadata[key] = f"c9-{style}-{size}.png"
             files[f"{DIR}/{metadata[key]}"] = (image, 0o644)
         files[f"{DIR}/appinfo.json"] = (json.dumps(metadata, indent=2).encode(), 0o644)
-        files[PKG] = (json.dumps(dict(package, version=VERSION), indent=2).encode(), 0o644)
         installed_kb = sum(len(data) for data, _ in files.values()) // 1024 + 1
-        updated = {"Version": VERSION, "Installed-Size": str(installed_kb)}
+        updated = {"Installed-Size": str(installed_kb)}
         lines = []
         for line in control.splitlines(keepends=True):
             key = line.partition(":")[0]
@@ -70,7 +71,7 @@ def build(source_root, ipk, out):
                         ("data.tar.gz", mk.tar_gz(data))])
         path = dest / f"{APP}_{VERSION}_arm.ipk"
         path.write_bytes(result)
-        if contents(path, "data.tar.gz") != files or len(keep) + 5 != len(files):
+        if contents(path, "data.tar.gz") != files or len(keep) + 4 != len(files):
             raise ValueError("Package integrity failure")
         print(style, hashlib.sha256(result).hexdigest(), path)
 

@@ -5,7 +5,7 @@ umask 077
 export COPYFILE_DISABLE=1
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 dir="$root/build"
-name=local.gfn.c9test_1.4.6_arm.ipk
+name=local.gfn.c9test_1.4.7_arm.ipk
 ipk="${1:-$dir/$name}"
 tools="${2:-$dir/webOS-tools.tar.gz}"
 styles=(eclipse swirl sunset orbit fold racing)
@@ -44,7 +44,7 @@ console.log('    static let node =', JSON.stringify(process.execPath))
 console.log('    static let iconDigests: [LauncherIcon: String] = [')
 for (const art of styles) {
     const app = JSON.parse(fs.readFileSync(stage+'/'+art+'.json'))
-    if (app.id !== 'local.gfn.c9test' || app.version !== '1.4.6' || app.main !== 'gfn-app' ||
+    if (app.id !== 'local.gfn.c9test' || app.version !== '1.4.7' || app.main !== 'gfn-app' ||
         app.icon !== 'c9-'+art+'-80.png' || app.largeIcon !== 'c9-'+art+'-130.png' ||
         app.extraLargeIcon !== 'c9-'+art+'-256.png') throw Error('Wrong TV build for '+art)
     const file = art === 'eclipse' ? name : art+'/'+name

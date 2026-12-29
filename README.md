@@ -2,7 +2,7 @@
 
 # GeForce NOW on LG webOS TVs
 
-**GFN C9 Test** streams games directly to your LG TV. Install it from a Mac, then play with the Mac off. No HDMI cable or firmware change needed.
+**GFN C9 Test** streams games directly to your LG TV. Once installed, you can play with your computer off. No HDMI cable or firmware change needed.
 
 This unofficial app is independent of NVIDIA and LG.
 
@@ -12,7 +12,7 @@ This unofficial app is independent of NVIDIA and LG.
 
 | LG TV | Status |
 | --- | --- |
-| **OLED55C9** (2019) | **Tested in game** at 1080p and 60 fps over Wi-Fi |
+| **OLED55C9** (2019) | **Tested in game** with player 1.4.4 at 1080p and 60 fps over Wi-Fi |
 | Other C9 sizes, B9, E9, R9, W9, Z9 (2019) | Promising, untested |
 | B8, C8, E8, G8, W8 (2018) | Promising, untested |
 | Other webOS 4+ TVs | Check the [hardware exceptions](docs/compatibility.md#check-these-exceptions-first), especially 2019 UM models |
@@ -22,16 +22,18 @@ For 2020 and newer TVs, first check whether [LG offers the official app](https:/
 
 ## Install and play
 
-You’ll need an LG developer account, a GeForce NOW account and a controller. Connect your Mac and TV to the same home network.
+You’ll need an LG developer account, a GeForce NOW account and a controller. Connect your computer and TV to the same home network.
+
+**Windows** — If you already have the TV package (`.ipk`), follow the [Windows instructions](docs/setup.md#install-from-windows). This repo distributes source code. Building the package requires a Mac.
 
 ### 1. Build the installer on your Mac
 
 Use an **Apple silicon Mac** with **macOS 15+** and **Node.js 22+**. Already have **GFN C9 Installer**? Open it and skip to step 2.
 
-This repo contains source code. [Install the build tools](docs/build-tv.md#set-up-the-mac) once, then paste this into Terminal. Allow several minutes.
+[Install the build tools](docs/build-tv.md#set-up-the-mac) once, then paste this into Terminal. Allow several minutes.
 
 ```sh
-git clone https://github.com/jongstra/geforce-now-for-lg-c9-tv.git &&
+git clone --depth 1 https://github.com/jongstra/geforce-now-for-lg-c9-tv.git &&
 cd geforce-now-for-lg-c9-tv &&
 rustup toolchain install nightly-2026-10-08 --profile minimal --component rust-src &&
 ./scripts/build-tv.sh &&
@@ -54,8 +56,8 @@ Press **Red** on the LG remote during play to check resolution and frame rate. [
 
 ## Keep the app installed
 
-**Mac renewal is optional.** Choose **Renew Developer Mode weekly from this Mac** during installation or press **Extend** in Developer Mode on the TV before the timer expires. Playing games won’t reset it.
+**TV renewal is experimental in 1.4.7.** Enable **Settings → General → Renew on launch** in GFN. Check the timer in LG Developer Mode. If LG opens its app, return to GFN with **Home**. This feature has passed local tests only.
 
-After expiry, the next TV reboot removes apps installed through Developer Mode. [Renewal and recovery](docs/setup.md#keep-developer-mode-active)
+For long breaks, enable the optional **weekly Mac backup** or use **Extend** on the TV before time runs out. After expiry the next reboot removes Developer Mode apps. [Renewal options and recovery](docs/setup.md#keep-developer-mode-active)
 
 [Connection help](docs/setup.md) · [Icons and updates](docs/setup.md#pick-a-home-icon) · [Credits and licenses](docs/build-tv.md#credits-and-licensing) · [Report a TV result](docs/compatibility.md#report-a-result)

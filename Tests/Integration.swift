@@ -110,6 +110,8 @@ private func exercise(_ resources: URL, _ root: URL) throws {
 
     let session = try TVSession(resources)
     defer { session.clear() }
+    try require(session.appID == "local.gfn.c9test" && session.filename == "local.gfn.c9test_1.4.7_arm.ipk",
+                "Unexpected TV application or version")
     try session.prepare()
     try require(try permissions(session.base) == 0o700, "TV key directory permissions")
     let details = try session.pair(address:fixture, code:"Ab3Xy9")

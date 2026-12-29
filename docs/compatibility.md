@@ -1,6 +1,6 @@
 # Which LG TVs can run GFN C9 Test?
 
-**The OLED55C9 is the one model confirmed in a game with this build.** During a Wi-Fi session the TV received and displayed 60 fps at 1920 × 1080 using H.265. Higher resolutions and other models still need testing.
+**The OLED55C9 is the only model with a confirmed gameplay test here.** That test used player 1.4.4. Version 1.4.7 adds renewal and still needs a hardware test. During a Wi-Fi session the TV received and displayed 60 fps at 1920 × 1080 using H.265. Higher resolutions and other models still need testing.
 
 [Install on your TV](../README.md#install-and-play) · [2018–2019](#older-lg-tvs) · [2020 and later](#newer-lg-tvs) · [Report a result](#report-a-result)
 

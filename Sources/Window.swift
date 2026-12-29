@@ -87,14 +87,14 @@ enum Step { case pair, review, done }
         managed = schedule.configured || schedule.installed
         confirmed = schedule.configured && schedule.loaded
         guard confirmed else {
-            renewalLine = managed ? "Schedule inactive. Reconnect to set up renewal." : "Automatic renewal is off."
+            renewalLine = managed ? "Mac schedule inactive. Reconnect to set up renewal." : "Renewal from this Mac is off."
             return
         }
         if let status = schedule.status, let t = status.lastSuccess {
             let when = Date(timeIntervalSince1970: t).formatted(date: .abbreviated, time:.shortened)
-            renewalLine = (status.ok ? "Weekly renewal on. Last success " : "Retry pending. Last success ") + when
+            renewalLine = (status.ok ? "Weekly Mac renewal on. Last success " : "Mac retry pending. Last success ") + when
         } else {
-            renewalLine = "Check your TV. No successful renewal on record."
+            renewalLine = "Check your TV. No successful Mac renewal on record."
         }
     }
     func manage(disable: Bool) {
@@ -184,7 +184,7 @@ enum Step { case pair, review, done }
                 if enroll {
                     DispatchQueue.main.async { self.status = "Requesting renewal from LG…" }
                     do { try scheduler.enable(token:active.renewalToken()) }
-                    catch { notice = "Renewal setup failed. " + error.localizedDescription }
+                    catch { notice = "Mac renewal setup failed. " + error.localizedDescription }
                 }
                 let launched = !renewOnly && active.launch()
                 var result = ""
@@ -312,7 +312,7 @@ struct SetupWindow: View {
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
                 }
             } else if model.stage == .review {
-                VStack(alignment:.leading,spacing:14) {
+                VStack(alignment:.leading,spacing:11) {
                     item("checkmark.circle","Connected to " + model.ip,model.details)
                     VStack(alignment:.leading,spacing:8) {
                         Text("TV Home icon").fontWeight(.semibold)
@@ -322,20 +322,25 @@ struct SetupWindow: View {
                             }
                         }
                     }
-                    item("shippingbox","GFN C9 Test  ·  1.4.6  ·  Unofficial","Same player as 1.4.4. Sign-in is stored on the TV. Game mode and Wi-Fi Direct discovery may change during play. The app attempts to restore them on exit.")
+                    item("shippingbox","GFN C9 Test  ·  1.4.7  ·  Unofficial","Sign-in is stored on the TV. Game mode and Wi-Fi Direct discovery may change during play. The app attempts to restore them on exit.")
                     if model.hasOriginal {
                         Toggle("Remove GFN webOS 0.2.0 after the new app opens",isOn:$model.removeOld)
                     }
                     Divider()
-                    Toggle(model.managed ? "Refresh the weekly renewal setup" : "Renew Developer Mode weekly from this Mac",isOn:$model.renew)
-                        .fontWeight(.semibold)
-                    Text("Stores the LG session in Keychain. A background helper checks daily and on login. This Mac needs internet access. You can turn renewal off here.")
-                        .foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
+                    Text("On the TV, turn on **GFN Settings → General → Renew on launch**.")
+                        .fixedSize(horizontal:false, vertical:true)
+                    VStack(alignment:.leading,spacing:5) {
+                        Toggle(model.managed ? "Refresh weekly renewal from this Mac" : "Renew Developer Mode weekly from this Mac",isOn:$model.renew)
+                            .fontWeight(.semibold)
+                        Text("Optional backup. A helper stores the LG session in Keychain and checks daily and at login. This Mac needs internet access.")
+                            .foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
+                    }
                     Text("Pairing closes after 10 minutes.").font(.callout).foregroundStyle(.secondary)
                 }.disabled(model.busy)
             } else {
                 VStack(alignment:.leading,spacing:17) {
                     item("person.crop.circle", model.opened ? "Check GFN C9 Test on your TV" : "Open GFN C9 Test from TV Home","If prompted, verify the NVIDIA sign-in page on your phone. Turn Key Server off and leave Dev Mode Status on.")
+                    item("clock.arrow.circlepath","Renew Developer Mode on the TV","In GFN Settings → General, turn on Renew on launch. If you haven’t played recently, check the timer in Developer Mode and use Extend before it expires.")
                     item("gamecontroller","Connect your Xbox controller","Open Controllers in the TV app. Hold Pair on the Xbox controller until the logo flashes rapidly, then select it on screen.")
                     item("play.rectangle","Start with Balanced  ·  1080p60","Press the red button on the remote during play. If the sound skips, check Peak packet gap and Wi-Fi Direct. Try Motion for faster play or Detail for a sharper picture if available.")
                     if !model.oldResult.isEmpty { Text(model.oldResult).foregroundStyle(.secondary) }
@@ -352,7 +357,7 @@ struct SetupWindow: View {
                             Button("Turn off renewal") { model.manage(disable:true) }
                         }.disabled(model.busy)
                     } else {
-                        Text(model.stage == .pair ? "You can enable weekly renewal after connecting." : "Use Extend in Developer Mode before the session expires.")
+                        Text(model.stage == .pair ? "After connecting, you can add this Mac as a backup." : "You can add weekly Mac renewal by connecting again.")
                             .foregroundStyle(.secondary)
                     }
                 }

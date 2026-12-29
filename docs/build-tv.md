@@ -29,21 +29,23 @@ Keep Node.js installed for future TV connections. The Mac app is signed locally.
 
 ## Packages
 
-The default package is `build/local.gfn.c9test_1.4.6_arm.ipk` (Eclipse).
+The default package is `build/local.gfn.c9test_1.4.7_arm.ipk` (Eclipse).
 The [other five icons](setup.md#pick-a-home-icon) have separate packages in
 subdirectories of `build/`. Keep all six in place to build the Mac installer.
 The packaging step adds the artwork and updates the metadata around the same
-1.4.4 player. All six packages share the C9 app ID, so the upstream client can
+1.4.7 player. All six packages share the C9 app ID, so the upstream client can
 stay installed alongside it. You can build without a TV or account credentials.
 
 ## Test the build
 
 Run `python3 Tests/check-icons.py` to verify the launcher images, metadata,
 file permissions, license files and matching executables across all six packages.
-If you have the original 1.4.4 IPK from the same build, you can pass its path as
+If you have the original 1.4.7 IPK before the icon step from the same build, you can pass its path as
 an argument to compare the player binaries against it.
 
 Run `./Tests/test.sh` after building the installer. The tests use loopback ports 9991 and 9922 and simulate the TV, credentials, Keychain and launch services. They do not measure gaming performance.
+
+The TV build runs the package comparison automatically. To run the Rust tests, apply `tv/c9.patch` to a separate checkout of the pinned upstream revision and run `cargo +nightly-2026-10-08 test --package=gfn-app --features sim` there. The simulator needs the [upstream desktop dependencies](https://github.com/Maurxp/GFNwebOS/blob/v1.4.3/docs/BUILDING.md). Use `renewal::tests` after the command to run only the offline renewal tests.
 
 ## What the scripts do
 
@@ -84,7 +86,7 @@ GFN_UPSTREAM=/path/to/GFNwebOS CARGO_NET_OFFLINE=true ./scripts/build-tv.sh
 
 ## Player changes
 
-The C9 changes were made on December 28–29, 2026. This repository applies [a source patch](../tv/c9.patch) to [Maurxp/GFNwebOS v1.4.3](https://github.com/Maurxp/GFNwebOS/tree/v1.4.3), which builds on [duffpl/gfn-webos](https://github.com/duffpl/gfn-webos) and OpenNOW. The versions 1.4.4 through 1.4.6 identify this project’s builds.
+The C9 changes were made on December 28–29, 2026. This repository applies [a source patch](../tv/c9.patch) to [Maurxp/GFNwebOS v1.4.3](https://github.com/Maurxp/GFNwebOS/tree/v1.4.3), which builds on [duffpl/gfn-webos](https://github.com/duffpl/gfn-webos) and OpenNOW. The versions 1.4.4 through 1.4.7 identify this project’s builds. Version 1.4.7 adds opt-in TV renewal without changing the streaming code.
 
 - The upstream player already uses hardware decoding, even video timestamps, prompt controller input, and attempts to pause Wi-Fi Direct discovery and switch to Game mode. It tries to restore those settings on normal exit. Firmware support varies. If interrupted, check the TV's picture mode and Screen Share settings.
 - This build reports discovery status, receive gaps, queue delays and audio underruns. It measures Starfish presentation at callback time, so callback processing delays no longer inflate that estimate.
@@ -93,6 +95,8 @@ The C9 changes were made on December 28–29, 2026. This repository applies [a s
 - The C9 presets avoid AV1. Automatic upstream updates, sandbox repair and an experimental Bluetooth recovery path are disabled. Rebuild to update.
 
 ## Credits and licensing
+
+Copyright © 2026 Thomas Jongstra for the original project contributions. Upstream code and assets retain their respective notices.
 
 GeForce NOW is a trademark of NVIDIA. The six launcher illustrations were generated for this community project and are included under the [MIT license](../LICENSE). They are independent artwork. See [NVIDIA’s brand guidelines](https://www.nvidia.com/en-us/about-nvidia/legal-info/logo-brand-usage/).
 

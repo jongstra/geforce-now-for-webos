@@ -12,10 +12,26 @@ index 188a85d..afad6ed 100644
          }
      }
 diff --git a/crates/gfn-app/src/main.rs b/crates/gfn-app/src/main.rs
-index 3547a45..8201991 100644
+index 3547a45..a66230d 100644
 --- a/crates/gfn-app/src/main.rs
 +++ b/crates/gfn-app/src/main.rs
-@@ -149,7 +149,7 @@ fn app_id() -> String {
+@@ -29,6 +29,7 @@ mod install;
+ mod lang;
+ mod qr;
+ mod release;
++mod renewal;
+ mod sandbox;
+ mod screensaver;
+ mod session;
+@@ -58,6 +59,7 @@ const SDL_LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(10)
+ const CURSOR_SLEEP_MS: &str = "3000";
+ 
+ pub enum Update {
++    Renewal(renewal::Status),
+     Account(account::Progress),
+     Art { url: String, pixels: Option<art::Pixels> },
+     Bluetooth(bluetooth::Snapshot),
+@@ -149,7 +151,7 @@ fn app_id() -> String {
              .ok()
              .and_then(|exe| Some(exe.parent()?.file_name()?.to_str()?.to_owned()))
              .filter(|_| TV)
@@ -24,7 +40,7 @@ index 3547a45..8201991 100644
      })
  }
  
-@@ -292,7 +292,7 @@ fn run(args: &[String]) -> Result<(), String> {
+@@ -292,7 +294,7 @@ fn run(args: &[String]) -> Result<(), String> {
      if TV {
          println!("decodes AV1: {}", settings::tv_decodes_av1());
          // Before SDL, which crashes on these TVs without the device.
@@ -33,7 +49,7 @@ index 3547a45..8201991 100644
      }
      let settings_path = settings::StreamSettings::path(&config.data_dir);
      let stream_settings = stream_settings(args, &settings_path)?;
-@@ -319,10 +319,9 @@ fn run(args: &[String]) -> Result<(), String> {
+@@ -319,10 +321,9 @@ fn run(args: &[String]) -> Result<(), String> {
      let mut controllers: Vec<GameController> = Vec::new();
      // The TV's SDL does not see Bluetooth controllers; there they are read from evdev instead,
      // and SDL's controller events are ignored so a pad it does see is not counted twice.
@@ -47,7 +63,7 @@ index 3547a45..8201991 100644
      let mut cursors = SystemCursors::new(&sdl);
      let mut pointer = Pointer::Free;
  
-@@ -344,7 +343,7 @@ fn run(args: &[String]) -> Result<(), String> {
+@@ -344,7 +345,7 @@ fn run(args: &[String]) -> Result<(), String> {
      match preview {
          None => {
              account::start(config, art_rx, art_tx.clone(), updates_tx.clone(), Arc::clone(&quit));
@@ -56,6 +72,406 @@ index 3547a45..8201991 100644
          }
          Some(_) => art::spawn_files(art_rx, updates_tx.clone()),
      }
+@@ -357,6 +358,7 @@ fn run(args: &[String]) -> Result<(), String> {
+         bluetooth,
+         (stream_settings, settings_path),
+     );
++    if TV && preview.is_none() { app.start_renewal(); }
+     if let Some(screen) = preview {
+         app.preview(screen)?;
+     }
+diff --git a/crates/gfn-app/src/renewal.rs b/crates/gfn-app/src/renewal.rs
+new file mode 100644
+index 0000000..542e491
+--- /dev/null
++++ b/crates/gfn-app/src/renewal.rs
+@@ -0,0 +1,386 @@
++//! Copyright (c) 2026 Thomas Jongstra. GPL-3.0-or-later.
++//! Optional, TV-wide Developer Mode renewal. Only runs at a cold start or explicit opt-in.
++//! No saved session credential, background timer, network polling or stream-thread work.
++use crate::{Update, Updates};
++use crate::lang::{tr, trf};
++use serde_json::{Value, json};
++use std::io::Read;
++use std::path::{Path, PathBuf};
++use std::time::{Duration, SystemTime, UNIX_EPOCH};
++
++const WEEK: u64 = 7 * 86400;
++const RETRY: u64 = 3600;
++const MAX_SESSION: u64 = 1000 * 3600;
++const TOKEN: &str = "/var/luna/preferences/devmode_enabled";
++
++#[derive(Clone, Copy, PartialEq, Debug)]
++enum ResultCode {
++    Verified, Requested, Failed, Unverified, Storage, Busy, New,
++}
++
++#[derive(Clone, Copy)]
++pub struct Status {
++    code: ResultCode,
++    at: u64,
++    remaining: u64,
++}
++
++fn now() -> u64 {
++    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
++}
++
++impl Status {
++    fn new(code: ResultCode) -> Self {
++        Self { code, at: now(), remaining: 0 }
++    }
++
++    fn due(self, time: u64) -> bool {
++        let delay = match self.code {
++            ResultCode::Verified => WEEK.saturating_sub(MAX_SESSION.saturating_sub(self.remaining)).max(RETRY),
++            ResultCode::Requested => WEEK,
++            ResultCode::Failed | ResultCode::Unverified | ResultCode::Busy => RETRY,
++            _ => return true,
++        };
++        // Clock corrected after boot, or the stored value is from an old firmware.
++        time < self.at || time - self.at >= delay
++    }
++
++    fn load(path: &Path) -> Self {
++        let missing = Self::new(ResultCode::New);
++        let Ok(raw) = std::fs::read(path) else { return missing };
++        let Ok(data) = serde_json::from_slice::<Value>(&raw) else { return missing };
++        let Some(at) = data["at"].as_u64() else { return missing };
++        let remaining = data["seconds"].as_u64().unwrap_or(0);
++        let code = match data["status"].as_str() {
++            Some("verified") if remaining <= MAX_SESSION && remaining > 0 => ResultCode::Verified,
++            Some("requested") => ResultCode::Requested,
++            Some("unverified") => ResultCode::Unverified,
++            Some("failed" | "pending") => ResultCode::Failed,
++            _ => return missing,
++        };
++        Self { code, at, remaining }
++    }
++
++    fn save(self, path: &Path) -> std::io::Result<()> {
++        let code = match self.code {
++            ResultCode::Verified => "verified",
++            ResultCode::Requested => "requested",
++            ResultCode::Unverified => "unverified",
++            ResultCode::Busy => "pending",
++            _ => "failed",
++        };
++        write(path, json!({"status":code,"at":self.at,"seconds":self.remaining}).to_string().as_bytes())
++    }
++}
++
++fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
++    use std::io::Write;
++    use std::os::unix::fs::OpenOptionsExt;
++    let tmp = path.with_extension("new");
++    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true)
++        .mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
++    file.write_all(bytes)?;
++    std::fs::rename(tmp, path)
++}
++
++pub struct Renewal {
++    flag: PathBuf,
++    state: PathBuf,
++    enabled: bool,
++    active: bool,
++    status: Status,
++}
++
++impl Renewal {
++    pub fn new(settings: &Path) -> Self {
++        let flag = settings.with_file_name("renew-on-launch");
++        let state = settings.with_file_name("developer-renewal.json");
++        let enabled = std::fs::read(&flag).is_ok_and(|s| s == b"1");
++        Self { flag, status: Status::load(&state), state, enabled, active: false }
++    }
++
++    pub fn launch(&mut self, updates: &Updates) {
++        self.active = crate::TV;
++        if self.enabled && self.active && self.status.due(now()) {
++            self.start(updates);
++        }
++    }
++
++    pub fn change(&mut self, forward: bool, wrap: bool, updates: &Updates) {
++        // Never start concurrent requests or imply that an in-flight call can be recalled.
++        if !self.active || self.status.code == ResultCode::Busy { return; }
++        let enabled = if wrap { !self.enabled } else { forward };
++        if enabled == self.enabled { return; }
++        if write(&self.flag, if enabled { b"1" } else { b"0" }).is_err() {
++            self.status = Status::new(ResultCode::Storage);
++            return;
++        }
++        self.enabled = enabled;
++        if enabled {
++            self.status = Status::load(&self.state);
++            if self.status.due(now()) { self.start(updates); }
++        }
++    }
++
++    fn start(&mut self, updates: &Updates) {
++        let path = self.state.clone();
++        let updates = updates.clone();
++        self.status = Status::new(ResultCode::Busy);
++        if std::thread::Builder::new().name("developer-mode".into()).spawn(move || {
++            let status = run(&path);
++            let _ = updates.send(Update::Renewal(status));
++        }).is_err() {
++            self.status = Status::new(ResultCode::Failed);
++        }
++    }
++
++    pub fn finished(&mut self, status: Status) { self.status = status; }
++
++    pub fn label(&self) -> String {
++        if self.status.code == ResultCode::Storage {
++            return tr!("Could not save setting", "No se pudo guardar").into();
++        }
++        if !self.enabled { return tr!("Off", "Desactivado").into(); }
++        match self.status.code {
++            ResultCode::Verified => {
++                let hours = self.status.remaining.saturating_sub(now().saturating_sub(self.status.at)) / 3600;
++                trf!("On · about {hours} h left", "Activo · quedan unas {hours} h")
++            }
++            ResultCode::Requested => tr!("On · check LG timer", "Activo · revisa el tiempo en LG").into(),
++            ResultCode::Failed => tr!("Failed · use Extend", "Error · usa Extender").into(),
++            ResultCode::Unverified => tr!("Unconfirmed · check LG", "Sin confirmar · revisa LG").into(),
++            ResultCode::Busy => tr!("Checking…", "Comprobando…").into(),
++            _ => tr!("On", "Activado").into(),
++        }
++    }
++}
++
++fn run(path: &Path) -> Status {
++    attempt(path, Path::new(TOKEN), online, |params| {
++        gfn_luna::request("luna://com.webos.applicationManager/launch",
++            &params, Duration::from_secs(4)).is_ok()
++    })
++}
++
++fn attempt(
++    path: &Path,
++    token_path: &Path,
++    reset: impl FnOnce(&str) -> Status,
++    launch: impl FnOnce(Value) -> bool,
++) -> Status {
++    use ResultCode::*;
++    // Record a short cooldown before leaving the foreground, even if webOS suspends us.
++    if Status::new(Busy).save(path).is_err() { return Status::new(Storage); }
++    let status = if let Some(token) = session(token_path) {
++        reset(&token)
++    } else {
++        // If webOS withholds the session, let LG handle its own credentials.
++        // Launch confirmation is not proof of an extension.
++        let opened = launch(json!({"id":"com.palmdts.devmode","params":{"extend":true}}));
++        Status::new(if opened { Requested } else { Failed })
++    };
++    if status.save(path).is_err() { return Status::new(Storage); }
++    status
++}
++
++fn online(token: &str) -> Status {
++    let agent: ureq::Agent = ureq::Agent::config_builder()
++        .https_only(true).max_redirects(0).proxy(None)
++        .timeout_global(Some(Duration::from_secs(8))).build().into();
++    direct(|action| {
++        let url = format!("https://developer.lge.com/secure/{action}DevModeSession.dev?sessionToken={token}");
++        // Network errors may include a URL. Never log the exception or response.
++        let mut response = agent.get(&url).header("Cache-Control", "no-store").call().ok()?;
++        if !response.status().is_success() { return None; }
++        let bytes = response.body_mut().with_config().limit(65536).read_to_vec().ok()?;
++        reply(&bytes)
++    })
++}
++
++fn session(path: &Path) -> Option<String> {
++    let mut bytes = Vec::new();
++    std::fs::File::open(path).ok()?.take(4099).read_to_end(&mut bytes).ok()?;
++    let text = std::str::from_utf8(&bytes).ok()?;
++    let raw = text.strip_suffix("\r\n").or_else(|| text.strip_suffix('\n')).unwrap_or(text);
++    ((1..=4096).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| raw.to_owned())
++}
++
++fn reply(bytes: &[u8]) -> Option<String> {
++    let obj: Value = serde_json::from_slice(bytes).ok()?;
++    if obj["result"] != "success" { return None; }
++    if let Some(code) = obj.get("errorCode")
++        && code != "200" && code != 200 { return None; }
++    Some(obj["errorMsg"].as_str()?.to_owned())
++}
++
++fn countdown(value: &str) -> Option<u64> {
++    let mut parts = value.split(':');
++    let mut part = |lo, hi| {
++        let s = parts.next()?;
++        if !(lo..=hi).contains(&s.len()) || !s.bytes().all(|b| b.is_ascii_digit()) { return None; }
++        s.parse::<u64>().ok()
++    };
++    let (h,m,s) = (part(1,4)?, part(2,2)?, part(2,2)?);
++    let secs = h * 3600 + m * 60 + s;
++    (parts.next().is_none() && m < 60 && s < 60 && secs > 0 && secs <= MAX_SESSION).then_some(secs)
++}
++
++fn direct(mut request: impl FnMut(&str) -> Option<String>) -> Status {
++    use ResultCode::*;
++    let Some(before) = request("Check").and_then(|s| countdown(&s)) else { return Status::new(Failed); };
++    // A Mac fallback may already have renewed it. Avoid a redundant reset.
++    if before > MAX_SESSION - WEEK {
++        return Status { code: Verified, at: now(), remaining: before };
++    }
++    if request("Reset").is_none() { return Status::new(Failed); }
++    let Some(after) = request("Check").and_then(|s| countdown(&s)) else { return Status::new(Unverified); };
++    if after <= before + 60 || after < MAX_SESSION - WEEK { return Status::new(Unverified); }
++    Status { code: Verified, at: now(), remaining: after }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use ResultCode::*;
++
++    struct Fixture(PathBuf);
++    impl Fixture {
++        fn create() -> Self {
++            let path = std::env::temp_dir().join(format!(
++                "gfn-devmode-{}-{:?}", std::process::id(), std::thread::current().id()));
++            std::fs::create_dir(&path).unwrap();
++            Self(path)
++        }
++    }
++    impl Drop for Fixture {
++        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
++    }
++
++    #[test]
++    fn disabled_by_default_and_no_desktop_start() {
++        let home = Fixture::create();
++        let settings = home.0.join("stream-settings.json");
++        let (tx, rx) = std::sync::mpsc::channel();
++        let updates = Updates::new(tx, None);
++        let mut ui = Renewal::new(&settings);
++        assert!(!ui.enabled);
++        ui.launch(&updates);
++        assert!(!ui.state.exists());
++        write(&ui.flag, b"1").unwrap();
++        let mut ui = Renewal::new(&settings);
++        assert!(ui.enabled);
++        if !crate::TV {
++            ui.launch(&updates);
++            assert!(!ui.active);
++            assert!(rx.try_recv().is_err());
++        }
++        // Model a recent request without launching any real apps.
++        ui.active = true;
++        Status::new(Requested).save(&ui.state).unwrap();
++        ui.change(false, false, &updates);
++        assert!(!Renewal::new(&settings).enabled);
++        ui.change(true, false, &updates);
++        assert!(Renewal::new(&settings).enabled);
++        assert!(rx.try_recv().is_err());
++    }
++
++    #[test]
++    fn untrusted_or_missing_session_uses_only_lg_app() {
++        let home = Fixture::create();
++        let source = home.0.join("mock-session");
++        let path = home.0.join("status");
++        for input in [None, Some("bad&token"), Some("abc\ndef"), Some("")] {
++            if let Some(value) = input { write(&source, value.as_bytes()).unwrap(); }
++            let status = attempt(&path, &source, |_| panic!("unexpected HTTPS"), |payload| {
++                assert_eq!(payload, json!({"id":"com.palmdts.devmode","params":{"extend":true}}));
++                assert!(!Status::load(&path).due(now()));
++                true
++            });
++            assert_eq!(status.code, Requested);
++            assert_eq!(Status::load(&path).code, Requested);
++            assert!(!status.due(status.at + WEEK - 1));
++            assert!(status.due(status.at + WEEK));
++        }
++        let status = attempt(&path, &source, |_| unreachable!(), |_| false);
++        assert_eq!(status.code, Failed);
++        assert!(!status.due(status.at + RETRY - 1));
++        assert!(status.due(status.at + RETRY));
++    }
++
++    #[test]
++    fn verified_extension_is_checked_and_persists_no_secret() {
++        let home = Fixture::create();
++        let source = home.0.join("mock-session");
++        let path = home.0.join("status");
++        write(&source, b"TESTtoken123\r\n").unwrap();
++        let status = attempt(&path, &source, |token| {
++            assert_eq!(token, "TESTtoken123");
++            let mut steps = [("Check","190:07:00"), ("Reset","GNL"), ("Check","999:59:59")].into_iter();
++            let status = direct(|action| {
++                let (expected, answer) = steps.next().unwrap();
++                assert_eq!(action, expected);
++                Some(answer.to_string())
++            });
++            assert!(steps.next().is_none());
++            status
++        }, |_| panic!("unexpected app switch"));
++        assert_eq!(status.code, Verified);
++        assert_eq!(Status::load(&path).remaining, MAX_SESSION-1);
++        assert!(!std::fs::read_to_string(&path).unwrap().contains("TESTtoken"));
++        assert!(!status.due(status.at + 6*86400));
++        assert!(status.due(status.at + WEEK));
++        assert!(status.due(status.at - 1));
++    }
++
++    #[test]
++    fn recent_mac_renewal_skips_reset_and_keeps_original_deadline() {
++        let mut calls = 0;
++        let s = direct(|action| {
++            calls += 1;
++            assert_eq!(action,"Check");
++            Some("880:00:00".into())
++        });
++        assert_eq!(calls, 1);
++        assert_eq!(s.code, Verified);
++        assert!(!s.due(s.at + 47*3600));
++        assert!(s.due(s.at + 48*3600));
++    }
++
++    #[test]
++    fn reject_invalid_status_expired_session_and_failed_verification() {
++        for s in ["0:00:00","1000:00:01","1001:00:00","999:60:00","10:59:60","100:0:1","<html>", "120:00:00:00"] {
++            assert_eq!(countdown(s), None);
++        }
++        assert_eq!(countdown("1000:00:00"), Some(MAX_SESSION));
++        assert_eq!(countdown("09:00:00"), Some(32400));
++        for s in [r#"{"result":"fail","errorMsg":"999:00:00"}"#,
++                  r#"{"result":"success","errorCode":"400","errorMsg":"no"}"#,
++                  r#"{"result":"success"}"#, "success", "{}{}"] {
++            assert!(reply(s.as_bytes()).is_none());
++        }
++        assert_eq!(reply(br#"{"result":"success","errorCode":"200","errorMsg":"GNL"}"#).as_deref(), Some("GNL"));
++        assert_eq!(direct(|_| None).code, Failed);
++        for (answers, code) in [
++            ([Some("0:00:00"), None, None], Failed),
++            ([Some("130:00:00"), None, None], Failed),
++            ([Some("130:00:00"), Some("GNL"), None], Unverified),
++            ([Some("130:00:00"), Some("GNL"), Some("130:00:00")], Unverified),
++            ([Some("130:00:00"), Some("GNL"), Some("131:00:00")], Unverified),
++        ] {
++            let mut iter = answers.into_iter();
++            assert_eq!(direct(|_| iter.next().unwrap().map(str::to_owned)).code, code);
++        }
++    }
++
++    #[test]
++    fn pending_or_broken_storage_does_not_trigger_a_launch_loop() {
++        let home = Fixture::create();
++        let path = home.0.join("status");
++        Status::new(Busy).save(&path).unwrap();
++        assert!(!Status::load(&path).due(now()));
++        write(&path,b"{").unwrap();
++        assert!(Status::load(&path).due(now()));
++        let failed = attempt(&path.join("bad"), &path, |_| unreachable!(), |_| unreachable!());
++        assert_eq!(failed.code, Storage);
++    }
++}
 diff --git a/crates/gfn-app/src/settings.rs b/crates/gfn-app/src/settings.rs
 index a27b934..a237688 100644
 --- a/crates/gfn-app/src/settings.rs
@@ -176,7 +592,7 @@ index 0000000..7ca4286
 +    }
 +}
 diff --git a/crates/gfn-app/src/ui/mod.rs b/crates/gfn-app/src/ui/mod.rs
-index 6cf9bc6..268c608 100644
+index 6cf9bc6..3f0337b 100644
 --- a/crates/gfn-app/src/ui/mod.rs
 +++ b/crates/gfn-app/src/ui/mod.rs
 @@ -25,6 +25,7 @@ use crate::session::{self, Profile, Stats, Takeover};
@@ -187,7 +603,72 @@ index 6cf9bc6..268c608 100644
  mod detail;
  mod diagnostics;
  pub mod hints;
-@@ -1521,14 +1522,14 @@ impl App {
+@@ -231,6 +232,7 @@ pub struct App {
+     plan: Option<account::Plan>,
+     /// The Diagnostics window, open over Settings.
+     diagnostics: Option<Diagnostics>,
++    renewal: crate::renewal::Renewal,
+     /// The language the library was loaded in.
+     library_language: Language,
+     runtime: MediaRuntime,
+@@ -320,6 +322,7 @@ impl App {
+             regions: Vec::new(),
+             plan: None,
+             diagnostics: None,
++            renewal: crate::renewal::Renewal::new(&settings_path),
+             library_language: lang::current(),
+             runtime,
+             updates,
+@@ -448,13 +451,19 @@ impl App {
+                 self.screen = Screen::Settings;
+                 self.settings_tab = SettingsTab::Account;
+             }
++            "renewal" => {
++                self.screen = Screen::Settings;
++                self.settings_tab = SettingsTab::General;
++                self.settings_on_tabs = false;
++                self.settings_focus = 2;
++            }
+             "diagnostics" => {
+                 self.provider = "Digevo".into();
+                 self.plan = Some(preview_plan());
+                 self.screen = Screen::Settings;
+                 self.settings_tab = SettingsTab::General;
+                 self.settings_on_tabs = false;
+-                self.settings_focus = 2;
++                self.settings_focus = 3;
+                 self.diagnostics = Some(Diagnostics::preview());
+             }
+             "accounts" => {
+@@ -493,7 +502,7 @@ impl App {
+             }
+             other => {
+                 return Err(format!(
+-                    "--preview {other}: one of signin, provider, accounts, queue, launching, conflict, menu, stats, keyboard, error, library-failed, controllers, settings, account, diagnostics, library, genres, detail, viewer, update, notes, installing, manual-update, failed-update"
++                    "--preview {other}: one of signin, provider, accounts, queue, launching, conflict, menu, stats, keyboard, error, library-failed, controllers, settings, account, renewal, diagnostics, library, genres, detail, viewer, update, notes, installing, manual-update, failed-update"
+                 ));
+             }
+         }
+@@ -526,6 +535,10 @@ impl App {
+         self.is_streaming() && self.menu.is_none()
+     }
+ 
++    pub fn start_renewal(&mut self) {
++        self.renewal.launch(&self.updates);
++    }
++
+     pub fn mark_dirty(&mut self) {
+         self.dirty = true;
+     }
+@@ -581,6 +594,7 @@ impl App {
+             Update::Bluetooth(snapshot) => self.controllers = snapshot,
+             Update::Releases { newer, installable } => self.found_releases(newer, installable),
+             Update::Install(progress) => self.install_progress(progress),
++            Update::Renewal(status) => self.renewal.finished(status),
+         }
+     }
+ 
+@@ -1521,14 +1535,14 @@ impl App {
      fn draw_stats(&mut self, window: &mut Window) {
          let rows = stats_rows(self.profile.as_ref(), self.stats.as_ref());
          // Below the start hint, which is centred along the top.
@@ -205,15 +686,20 @@ index 6cf9bc6..268c608 100644
              p.text(window, &value, x + w - 24.0, row_y, size, if *warn { WARN } else { TEXT }, true, Align::Right);
          }
      }
-@@ -1830,6 +1831,7 @@ impl App {
+@@ -1830,6 +1844,8 @@ impl App {
  
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
  enum SettingRow {
++    Renewal,
 +    Preset,
      Language,
      Resolution,
      FrameRate,
-@@ -1857,6 +1859,7 @@ impl SettingRow {
+@@ -1854,9 +1870,11 @@ impl SettingRow {
+ 
+     fn label(self) -> &'static str {
+         match self {
++            Self::Renewal => tr!("Renew on launch", "Renovar al iniciar"),
              Self::Diagnostics => tr!("Diagnostics", "Diagnóstico"),
              // In both, for someone who landed in the one they cannot read.
              Self::Language => tr!("Language  ·  Idioma", "Idioma  ·  Language"),
@@ -221,24 +707,30 @@ index 6cf9bc6..268c608 100644
              Self::Resolution => tr!("Resolution", "Resolución"),
              Self::FrameRate => tr!("Frame rate", "Cuadros por segundo"),
              Self::Bitrate => tr!("Maximum bitrate", "Bitrate máximo"),
-@@ -1876,6 +1879,7 @@ impl SettingRow {
+@@ -1874,8 +1892,10 @@ impl SettingRow {
+ 
+     fn help(self) -> &'static str {
          match self {
++            Self::Renewal => tr!("Extend LG Developer Mode now and on launch about once a week. If LG opens Developer Mode, check the timer and return with Home. Use Extend before a long break.", "Extiende el modo desarrollador de LG ahora y al iniciar cada semana. Si LG abre Developer Mode, revisa el tiempo y vuelve con Inicio. Usa Extender antes de una pausa larga."),
              Self::Diagnostics => tr!("Makes a report of the app's last runs, your TV and your settings, to send to the developer if something goes wrong. Your phone downloads it with a QR code.", "Crea un informe de las últimas ejecuciones de la app, tu TV y tus ajustes, para enviarlo al desarrollador si algo falla. Tu celular lo descarga con un código QR."),
              Self::Language => tr!("Language of the app and your games.", "Idioma de la app y de tus juegos."),
 +            Self::Preset => tr!("Start with Balanced. Try Detail or Ultra for sharper video, Motion for faster play, or Direct for the alternate decoder. Presets start with HDR off.", "Empieza con Balanced. Detail y Ultra mejoran la nitidez, Motion prioriza la fluidez y Direct usa otro decodificador. Los perfiles desactivan HDR."),
              Self::Resolution => tr!("The picture size the server streams. 1440p and 4K need a membership that includes them; otherwise the server picks the closest size it allows. 4K also needs H.265 or AV1.", "El tamaño de imagen que envía el servidor. 1440p y 4K requieren una membresía que los incluya; si no, el servidor usa el más cercano que permita. 4K necesita además H.265 o AV1."),
              Self::FrameRate => tr!("Frames per second. 120 fps shows the picture sooner, even on a 60 Hz TV. Only what your TV can play at this resolution is offered; the membership and the game can lower it.", "La fluidez de la imagen. 120 fps muestra la imagen antes, incluso en una TV de 60 Hz. Solo se ofrece lo que tu TV puede reproducir en esta resolución; la membresía y el juego pueden bajarlo."),
              Self::Bitrate => tr!("The most data the stream may use. Higher is sharper but needs a steadier network; on weak Wi-Fi, 20 Mbps or less avoids stutter.", "El máximo de datos que puede usar la transmisión. Más alto se ve más nítido, pero necesita una red más estable; con Wi-Fi débil, 20 Mbps o menos evita tirones."),
-@@ -1915,7 +1919,7 @@ impl SettingsTab {
+@@ -1915,9 +1935,9 @@ impl SettingsTab {
  
      fn rows(self) -> &'static [SettingRow] {
          match self {
 -            Self::Picture => &[SettingRow::Resolution, SettingRow::FrameRate, SettingRow::Bitrate, SettingRow::Codec, SettingRow::Hdr, SettingRow::Player],
 +            Self::Picture => &[SettingRow::Preset, SettingRow::Resolution, SettingRow::FrameRate, SettingRow::Bitrate, SettingRow::Codec, SettingRow::Hdr, SettingRow::Player],
              Self::Play => &[SettingRow::Region, SettingRow::Launcher, SettingRow::TvGameMode, SettingRow::Vibration, SettingRow::VibrationTest],
-             Self::General => &[SettingRow::Language, SettingRow::Buttons, SettingRow::Diagnostics],
+-            Self::General => &[SettingRow::Language, SettingRow::Buttons, SettingRow::Diagnostics],
++            Self::General => &[SettingRow::Language, SettingRow::Buttons, SettingRow::Renewal, SettingRow::Diagnostics],
              Self::Account => &[],
-@@ -1927,9 +1931,9 @@ const TABS_Y: f32 = 178.0;
+         }
+     }
+@@ -1927,9 +1947,9 @@ const TABS_Y: f32 = 178.0;
  const TAB_W: f32 = 300.0;
  const TAB_H: f32 = 70.0;
  /// Room for the help below even the longest section.
@@ -251,7 +743,15 @@ index 6cf9bc6..268c608 100644
  const SETTINGS_W: f32 = CANVAS_W - 2.0 * MARGIN;
  /// From the centre of a value to its arrows; region names need the room.
  const SETTINGS_ARROW: f32 = 230.0;
-@@ -2094,6 +2098,7 @@ impl App {
+@@ -2087,6 +2107,7 @@ impl App {
+     fn setting_value(&self, row: SettingRow) -> String {
+         let s = &self.stream_settings;
+         match row {
++            SettingRow::Renewal => self.renewal.label(),
+             SettingRow::Diagnostics => tr!("Create a report", "Crear un informe").to_owned(),
+             SettingRow::VibrationTest => tr!("Vibrate now", "Vibrar ahora").to_owned(),
+             SettingRow::Language => s.language.name().to_owned(),
+@@ -2094,6 +2115,7 @@ impl App {
                  let (_, english, spanish) = hints::CHOICES.iter().find(|(value, ..)| *value == s.buttons).unwrap_or(&hints::CHOICES[0]);
                  tr!(*english, *spanish).to_owned()
              }
@@ -259,7 +759,13 @@ index 6cf9bc6..268c608 100644
              SettingRow::Resolution => settings::RESOLUTIONS
                  .iter()
                  .find(|(value, _)| *value == s.resolution)
-@@ -2136,6 +2141,7 @@ impl App {
+@@ -2131,11 +2153,13 @@ impl App {
+         let before = self.stream_settings.clone();
+         let s = &mut self.stream_settings;
+         match row {
++            SettingRow::Renewal => return self.renewal.change(forward, wrap, &self.updates),
+             SettingRow::Diagnostics | SettingRow::VibrationTest => return,
+             SettingRow::Language => {
                  s.language = next(&Language::ALL, s.language, forward, wrap);
                  lang::set(s.language);
              }
@@ -267,7 +773,7 @@ index 6cf9bc6..268c608 100644
              SettingRow::Resolution => {
                  let values = s.resolutions();
                  s.resolution = next(&values, s.resolution.as_str(), forward, wrap).to_owned();
-@@ -2188,7 +2194,7 @@ impl App {
+@@ -2188,7 +2212,7 @@ impl App {
          // only the row changed here is saved as shown.
          let mut saved = self.stream_settings.clone();
          let chosen = self.load_settings();
@@ -276,7 +782,7 @@ index 6cf9bc6..268c608 100644
              saved.resolution = chosen.resolution;
              saved.fps = chosen.fps;
          }
-@@ -2349,7 +2355,7 @@ impl App {
+@@ -2349,7 +2373,7 @@ impl App {
              below = rect.y + rect.h;
          }
  
@@ -285,7 +791,16 @@ index 6cf9bc6..268c608 100644
          if tab == SettingsTab::Account {
              p.paragraph(window, tr!("Settings only offer the picture sizes and frame rates your membership includes.", "Configuración solo ofrece los tamaños de imagen y cuadros por segundo que incluye tu membresía."), Rect::new(MARGIN, help_y, SETTINGS_W, 120.0), 28.0, DIM, Align::Left);
          } else if !on_tabs {
-@@ -2522,11 +2528,22 @@ fn stats_rows(profile: Option<&Profile>, stats: Option<&Stats>) -> Vec<(&'static
+@@ -2358,7 +2382,7 @@ impl App {
+             if row == SettingRow::VibrationTest && let Some(note) = vibration_note {
+                 p.text(window, note, MARGIN, help_y + used + 24.0, 28.0, WARN, false, Align::Left);
+             }
+-            if !row.opens() && row != SettingRow::Language {
++            if !row.opens() && !matches!(row, SettingRow::Language | SettingRow::Renewal) {
+                 let mut note = tr!("Changes apply to the next game you start.", "Los cambios se aplican al próximo juego que inicies.").to_owned();
+                 if row == SettingRow::Region && let Some(lowest) = &lowest_ping_note {
+                     note = format!("{lowest} {note}");
+@@ -2522,11 +2546,22 @@ fn stats_rows(profile: Option<&Profile>, stats: Option<&Stats>) -> Vec<(&'static
          let lag = stats.display_lag_ms.map(|ms| ms as f64);
          rows.push((tr!("Display lag", "Retraso de pantalla"), number(lag, 0, "ms"), lag.is_some_and(|ms| ms > 100.0)));
      }
@@ -1429,7 +1944,7 @@ index 90bf9dc..db885fb 100644
      fn captures_media_id_and_source_info_verbatim() {
          let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 diff --git a/pkg/appinfo.json b/pkg/appinfo.json
-index c4ea15b..ccd7511 100644
+index c4ea15b..26a9634 100644
 --- a/pkg/appinfo.json
 +++ b/pkg/appinfo.json
 @@ -1,10 +1,10 @@
@@ -1438,7 +1953,7 @@ index c4ea15b..ccd7511 100644
 -  "version": "1.4.3",
 -  "vendor": "GFNwebOS",
 +  "id": "local.gfn.c9test",
-+  "version": "1.4.4",
++  "version": "1.4.7",
 +  "vendor": "Local C9 build",
    "type": "native",
    "main": "gfn-app",

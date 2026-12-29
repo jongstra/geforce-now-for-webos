@@ -5,7 +5,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 work="$root/build/tv"
 patch="$root/tv/c9.patch"
-package=local.gfn.c9test_1.4.4_arm.ipk
+package=local.gfn.c9test_1.4.7_arm.ipk
 upstream=${GFN_UPSTREAM:-https://github.com/Maurxp/GFNwebOS.git}
 revision=4d1bc2f1867cb258a0b4cb475185c95cb945ecf9
 export WEBOS_RUST_TOOLCHAIN=nightly-2026-10-08
@@ -81,6 +81,17 @@ cd "$src"
 [[ "$(git rev-parse HEAD)" == "$revision" ]] || fail "Unexpected GFNwebOS v1.4.3 commit."
 git -c advice.detachedHead=false checkout --detach "$revision"
 git apply --index --whitespace=error "$patch"
+# Check the player release before starting the cross-build. The icon step
+# preserves this version in every package.
+python3 - "$package" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+app = json.loads(Path("pkg/appinfo.json").read_text())
+if f"{app['id']}_{app['version']}_arm.ipk" != sys.argv[1] or app["main"] != "gfn-app":
+    sys.exit(f"Patched pkg/appinfo.json does not match {sys.argv[1]}")
+PY
 # Preserve the upstream ARM flags. Remap panic and assertion paths across both
 # Cargo workspaces, including the C code compiled via CMake.
 export GFN_SRC="$src" GFN_CARGO="${CARGO_HOME:-$HOME/.cargo}" GFN_SYSROOT="$sysroot"
@@ -109,3 +120,4 @@ git diff --exit-code HEAD -- Cargo.lock vendor/OpenNOW/native/opennow-core/Cargo
     || fail "A Cargo lockfile changed. Refusing to publish this build."
 [[ -s "build/$package" ]] || fail "Missing expected package $package."
 python3 -B "$root/scripts/package-icons.py" "$src" "$src/build/$package" "$root/build"
+python3 -B "$root/Tests/check-icons.py" "$src/build/$package"
