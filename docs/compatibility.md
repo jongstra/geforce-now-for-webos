@@ -8,7 +8,9 @@
 
 ## 4K at 120 fps
 
-LG lists a [4K120 HEVC decoder on the OLED55C9PLA](https://www.lg.com/ch_de/tvs-soundbars/oled/oled55c9pla/). Its [webOS 4.5 media guide](https://webostv.developer.lge.com/develop/specifications/video-audio-45) documents 4K60. The C9 is outside [NVIDIA’s official 4K120 TV list](https://nvidia.custhelp.com/app/answers/detail/a_id/5410). Ultra+ requests 120 fps through the native player. [Check both frame counters](wifi.md#check-4k120) to see what the session delivers.
+On the OLED55C9PLA, player 1.4.10 ran a 3840 × 2160 H.265 session with Ultra+ selected. The TV reported 87 fps in gameplay and 93 fps in the menu in two snapshots. Sustained 120 fps and physical panel refresh remain unverified.
+
+LG lists a [4K120 HEVC decoder on the OLED55C9PLA](https://www.lg.com/ch_de/tvs-soundbars/oled/oled55c9pla/). Its [webOS 4.5 media guide](https://webostv.developer.lge.com/develop/specifications/video-audio-45) documents 4K60. The C9 is outside [NVIDIA’s official 4K120 TV list](https://nvidia.custhelp.com/app/answers/detail/a_id/5410). Ultra+ requests 120 fps through the native player. [Check the frame counters](wifi.md#check-4k120) to see what the session delivers.
 
 ## Find your series
 

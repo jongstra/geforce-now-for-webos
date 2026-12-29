@@ -60,7 +60,7 @@ To reopen the installer, double-click `build/GFN Installer.app` in Finder.
 
 ### 3. Start a game
 
-In **GFN**, sign in with NVIDIA. Open **Controllers**, put your controller in pairing mode and select it. Choose **Settings → Picture → C9 preset → Balanced** for your first game. For 4K60, choose **Ultra**. In player 1.4.10, **Ultra+** requests 4K120 where available. Start a new session after switching.
+In **GFN**, sign in with NVIDIA. Open **Controllers**, put your controller in pairing mode and select it. Choose **Settings → Picture → C9 preset → Balanced** for your first game. For 4K60, choose **Ultra**. [**Ultra+** requests 4K120](docs/wifi.md#check-4k120) where available. Start a new session after switching.
 
 Press **Red** on the LG remote during play to compare incoming and displayed frame rates. [Picture settings and Wi-Fi help](docs/wifi.md)
 

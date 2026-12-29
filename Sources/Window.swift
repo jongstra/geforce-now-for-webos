@@ -493,7 +493,7 @@ struct SetupWindow: View {
                             }
                         }
                     }
-                    item("shippingbox","GFN  ·  1.4.10","Sign-in is stored on the TV. Game mode and Wi-Fi Direct discovery may change during play. The app attempts to restore them on exit.")
+                    item("shippingbox","GFN  ·  1.4.11","Sign-in is stored on the TV. Game mode and Wi-Fi Direct discovery may change during play. The app attempts to restore them on exit.")
                     if model.hasOriginal {
                         Toggle("Remove GFN webOS 0.2.0 after the new app opens",isOn:$model.removeOld)
                     }

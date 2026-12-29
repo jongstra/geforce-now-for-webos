@@ -13,14 +13,23 @@ The membership, game, server and TV can limit the stream. Each bitrate is a ceil
 | Motion | 1080p120 H.265 | 40 Mbps | Compare responsiveness if eligible |
 | Detail | 1440p60 H.265 | 40 Mbps | Sharper picture |
 | Ultra | 4K60 H.265 | 50 Mbps | Sharp picture at 60 fps |
-| Ultra+ | 4K120 H.265 | 50 Mbps | 4K at a higher frame rate in player 1.4.10 |
+| Ultra+ | 4K120 H.265 | 50 Mbps | High frame rate at 4K |
 | Direct | 1080p60 H.264 | 30 Mbps | Request the NDL decoder, with Starfish fallback if it cannot open |
 
 ## Check 4K120
 
 1. End the current session. In **Settings → Picture → C9 preset**, move right from **Ultra** to **Ultra+**. This saves the new profile. It uses the same 50 Mbps maximum as Ultra, with HDR off.
 2. Start a fresh session with a game that can exceed 60 fps. Set the in-game frame cap to 120 or higher. Move the camera during gameplay and press **Red** on the LG remote.
-3. Look for **3840 × 2160** and watch **Frames arriving**, **Frames the TV shows** and **Late frames** for 30 seconds. Both counters near 120 with few late frames indicate the video pipeline is keeping up. They cannot independently measure the physical panel or the game engine.
+3. Look for **3840 × 2160**. Watch the rates below for 30 seconds. They sample slightly different times, so look for a consistent gap. These readings cannot measure the game engine’s frame rate or the panel’s refresh rate.
+
+| Reading in 1.4.11 | What to check |
+| --- | --- |
+| **Frames received** | Complete compressed frames assembled before the video queue. If all three rates stay below 120, keep Ultra+ selected and lower the game’s internal render scale in the same scene. A rise points to game rendering load. |
+| **Decoder accepted** | Frames the TV decoder took. If fewer frames reach it than were received, check **Video gap / queue** and try Motion for comparison. |
+| **TV displayed** | Frames the TV reports presenting. If it trails accepted frames and **TV drops** rises, compare with Motion or Ultra. |
+| **Long feed gaps** | How often decoder submissions were more than 1.5 frame intervals apart (12.5 ms at 120 fps). Slower sources can cause gaps even with zero TV drops. |
+
+In 1.4.10, **Frames arriving** meant decoder acceptance and **Late frames** combined feed gaps and TV drops.
 
 If Ultra+ is missing, check your membership in **Settings → My account**. The player looks for a C9 or a decoder advertising 4K120 HEVC, a 50 Mbps bitrate option and a plan that allows this resolution and rate when reported. If only 60 frames arrive, check the game and session before changing Wi-Fi. If 120 arrive but fewer are shown, try **Motion** at 1080p120 to compare decoder load.
 
@@ -36,7 +45,7 @@ A Mac and TV can behave differently on the same router. The wireless hardware, b
 
 1. Try a strong **5 GHz Wi-Fi** connection for the TV, as [NVIDIA recommends](https://www.nvidia.com/en-us/geforce-now/system-reqs/). If the router combines both bands under one name, check its client list to see which band the TV uses. Pick the 5 GHz network on the TV if the router offers separate names. Avoid changing router-wide settings during the first run.
 2. Start the same game with **Balanced**, SDR and TV Game mode enabled. Use a scene with camera movement and continuous sound. Play for a minute, then press the red button on the remote. Watch for 30 seconds. Close the overlay for a second subjective test.
-3. During a skip note **Wi-Fi Direct**, **Peak packet gap**, **Video gap / queue**, **Audio gap / queue**, **Audio underruns**, **Frames arriving**, **Frames the TV shows** and **Display lag**. A phone photo is enough. Omit account details and codes. Avoid grabbing the screen over the network during the test.
+3. During a skip note **Wi-Fi Direct**, **Peak packet gap**, **Video gap / queue**, **Audio gap / queue**, **Audio underruns**, **Frames received**, **Decoder accepted**, **TV displayed** and **Display lag**. A phone photo is enough. Omit account details and codes. Avoid grabbing the screen over the network during the test.
 
 ### Reading the result
 

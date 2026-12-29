@@ -474,6 +474,52 @@ index 0000000..16e3cc1
 +        }
 +    }
 +}
+diff --git a/crates/gfn-app/src/session.rs b/crates/gfn-app/src/session.rs
+index 221785f..8f77bde 100644
+--- a/crates/gfn-app/src/session.rs
++++ b/crates/gfn-app/src/session.rs
+@@ -111,6 +111,9 @@ impl Profile {
+ 
+ #[derive(Debug, Clone, Copy, Default, PartialEq)]
+ pub struct Stats {
++    /// Complete compressed video frames per second before delivery to the sink.
++    pub received_fps: Option<f64>,
++    /// Frames accepted by the decoder per second.
+     pub fps: Option<f64>,
+     pub bitrate_mbps: Option<f64>,
+     pub ping_ms: Option<f64>,
+@@ -130,6 +133,7 @@ impl Stats {
+     fn from_telemetry(event: &Value) -> Self {
+         let number = |key: &str| event[key].as_f64();
+         Self {
++            received_fps: number("receivedFps"),
+             fps: number("framesPerSecond"),
+             bitrate_mbps: number("bitrateMbps"),
+             ping_ms: number("pingMs"),
+@@ -160,11 +164,12 @@ impl Stats {
+         let picture = self.picture.map_or_else(String::new, |p| format!(" shown={} dropped={} late={}", p.shown, p.dropped, p.late));
+         let input = self.input_delay_ms.map_or_else(String::new, |(average, max)| format!(" input={average:.1}ms input-max={max:.1}ms"));
+         format!(
+-            "stats: ping={}ms jitter={}ms loss={}% bitrate={}Mbps fps={} decode={}ms display-lag={}ms{picture}{input}",
++            "stats: ping={}ms jitter={}ms loss={}% bitrate={}Mbps received={} fps={} decode={}ms display-lag={}ms{picture}{input}",
+             show(self.ping_ms),
+             show(self.jitter_ms),
+             show(self.loss_percent),
+             show(self.bitrate_mbps),
++            show(self.received_fps),
+             show(self.fps),
+             show(self.decode_ms),
+             self.display_lag_ms.map_or_else(|| "?".to_owned(), |ms| ms.to_string()),
+@@ -970,6 +975,9 @@ mod tests {
+     fn telemetry_keeps_missing_measurements_missing() {
+         let stats = Stats::from_telemetry(&json!({"type": "telemetry", "framesPerSecond": 59.5, "pingMs": null}));
+         assert_eq!(stats.fps, Some(59.5));
++        assert_eq!(stats.received_fps, None);
++        let full = Stats::from_telemetry(&json!({"framesPerSecond": 87.0, "receivedFps": 120.0}));
++        assert_eq!((full.received_fps, full.fps), (Some(120.0), Some(87.0)));
+         assert_eq!(stats.ping_ms, None);
+     }
+ 
 diff --git a/crates/gfn-app/src/settings.rs b/crates/gfn-app/src/settings.rs
 index a27b934..4266404 100644
 --- a/crates/gfn-app/src/settings.rs
@@ -713,7 +759,7 @@ index 0000000..c5045d9
 +    }
 +}
 diff --git a/crates/gfn-app/src/ui/mod.rs b/crates/gfn-app/src/ui/mod.rs
-index 6cf9bc6..fbef1a9 100644
+index 6cf9bc6..7ea7c35 100644
 --- a/crates/gfn-app/src/ui/mod.rs
 +++ b/crates/gfn-app/src/ui/mod.rs
 @@ -25,6 +25,7 @@ use crate::session::{self, Profile, Stats, Takeover};
@@ -740,7 +786,15 @@ index 6cf9bc6..fbef1a9 100644
              library_language: lang::current(),
              runtime,
              updates,
-@@ -448,13 +451,19 @@ impl App {
+@@ -417,6 +420,7 @@ impl App {
+                     hdr: true,
+                 });
+                 self.stats = Some(Stats {
++                    received_fps: Some(120.0),
+                     fps: Some(118.6),
+                     bitrate_mbps: Some(71.4),
+                     ping_ms: Some(14.0),
+@@ -448,13 +452,19 @@ impl App {
                  self.screen = Screen::Settings;
                  self.settings_tab = SettingsTab::Account;
              }
@@ -761,7 +815,7 @@ index 6cf9bc6..fbef1a9 100644
                  self.diagnostics = Some(Diagnostics::preview());
              }
              "accounts" => {
-@@ -493,7 +502,7 @@ impl App {
+@@ -493,7 +503,7 @@ impl App {
              }
              other => {
                  return Err(format!(
@@ -770,7 +824,7 @@ index 6cf9bc6..fbef1a9 100644
                  ));
              }
          }
-@@ -526,6 +535,10 @@ impl App {
+@@ -526,6 +536,10 @@ impl App {
          self.is_streaming() && self.menu.is_none()
      }
  
@@ -781,7 +835,7 @@ index 6cf9bc6..fbef1a9 100644
      pub fn mark_dirty(&mut self) {
          self.dirty = true;
      }
-@@ -581,6 +594,7 @@ impl App {
+@@ -581,6 +595,7 @@ impl App {
              Update::Bluetooth(snapshot) => self.controllers = snapshot,
              Update::Releases { newer, installable } => self.found_releases(newer, installable),
              Update::Install(progress) => self.install_progress(progress),
@@ -789,7 +843,7 @@ index 6cf9bc6..fbef1a9 100644
          }
      }
  
-@@ -756,6 +770,22 @@ impl App {
+@@ -756,6 +771,22 @@ impl App {
                      return;
                  }
                  self.screen = Screen::Library;
@@ -812,7 +866,7 @@ index 6cf9bc6..fbef1a9 100644
                  let error = error.map(|message| self.slow_down_if_refused().unwrap_or(message));
                  self.menu = error.map(|message| {
                      Menu::problem(tr!("The session ended", "La sesión terminó"), &message, vec![("OK".into(), Action::CloseMenu)], Action::CloseMenu)
-@@ -1521,14 +1551,14 @@ impl App {
+@@ -1521,14 +1552,14 @@ impl App {
      fn draw_stats(&mut self, window: &mut Window) {
          let rows = stats_rows(self.profile.as_ref(), self.stats.as_ref());
          // Below the start hint, which is centred along the top.
@@ -830,7 +884,7 @@ index 6cf9bc6..fbef1a9 100644
              p.text(window, &value, x + w - 24.0, row_y, size, if *warn { WARN } else { TEXT }, true, Align::Right);
          }
      }
-@@ -1830,6 +1860,8 @@ impl App {
+@@ -1830,6 +1861,8 @@ impl App {
  
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
  enum SettingRow {
@@ -839,7 +893,7 @@ index 6cf9bc6..fbef1a9 100644
      Language,
      Resolution,
      FrameRate,
-@@ -1854,9 +1886,11 @@ impl SettingRow {
+@@ -1854,9 +1887,11 @@ impl SettingRow {
  
      fn label(self) -> &'static str {
          match self {
@@ -851,7 +905,7 @@ index 6cf9bc6..fbef1a9 100644
              Self::Resolution => tr!("Resolution", "Resolución"),
              Self::FrameRate => tr!("Frame rate", "Cuadros por segundo"),
              Self::Bitrate => tr!("Maximum bitrate", "Bitrate máximo"),
-@@ -1874,8 +1908,10 @@ impl SettingRow {
+@@ -1874,8 +1909,10 @@ impl SettingRow {
  
      fn help(self) -> &'static str {
          match self {
@@ -862,7 +916,7 @@ index 6cf9bc6..fbef1a9 100644
              Self::Resolution => tr!("The picture size the server streams. 1440p and 4K need a membership that includes them; otherwise the server picks the closest size it allows. 4K also needs H.265 or AV1.", "El tamaño de imagen que envía el servidor. 1440p y 4K requieren una membresía que los incluya; si no, el servidor usa el más cercano que permita. 4K necesita además H.265 o AV1."),
              Self::FrameRate => tr!("Frames per second. 120 fps shows the picture sooner, even on a 60 Hz TV. Only what your TV can play at this resolution is offered; the membership and the game can lower it.", "La fluidez de la imagen. 120 fps muestra la imagen antes, incluso en una TV de 60 Hz. Solo se ofrece lo que tu TV puede reproducir en esta resolución; la membresía y el juego pueden bajarlo."),
              Self::Bitrate => tr!("The most data the stream may use. Higher is sharper but needs a steadier network; on weak Wi-Fi, 20 Mbps or less avoids stutter.", "El máximo de datos que puede usar la transmisión. Más alto se ve más nítido, pero necesita una red más estable; con Wi-Fi débil, 20 Mbps o menos evita tirones."),
-@@ -1915,9 +1951,9 @@ impl SettingsTab {
+@@ -1915,9 +1952,9 @@ impl SettingsTab {
  
      fn rows(self) -> &'static [SettingRow] {
          match self {
@@ -874,7 +928,7 @@ index 6cf9bc6..fbef1a9 100644
              Self::Account => &[],
          }
      }
-@@ -1927,9 +1963,9 @@ const TABS_Y: f32 = 178.0;
+@@ -1927,9 +1964,9 @@ const TABS_Y: f32 = 178.0;
  const TAB_W: f32 = 300.0;
  const TAB_H: f32 = 70.0;
  /// Room for the help below even the longest section.
@@ -887,7 +941,7 @@ index 6cf9bc6..fbef1a9 100644
  const SETTINGS_W: f32 = CANVAS_W - 2.0 * MARGIN;
  /// From the centre of a value to its arrows; region names need the room.
  const SETTINGS_ARROW: f32 = 230.0;
-@@ -2087,6 +2123,7 @@ impl App {
+@@ -2087,6 +2124,7 @@ impl App {
      fn setting_value(&self, row: SettingRow) -> String {
          let s = &self.stream_settings;
          match row {
@@ -895,7 +949,7 @@ index 6cf9bc6..fbef1a9 100644
              SettingRow::Diagnostics => tr!("Create a report", "Crear un informe").to_owned(),
              SettingRow::VibrationTest => tr!("Vibrate now", "Vibrar ahora").to_owned(),
              SettingRow::Language => s.language.name().to_owned(),
-@@ -2094,6 +2131,7 @@ impl App {
+@@ -2094,6 +2132,7 @@ impl App {
                  let (_, english, spanish) = hints::CHOICES.iter().find(|(value, ..)| *value == s.buttons).unwrap_or(&hints::CHOICES[0]);
                  tr!(*english, *spanish).to_owned()
              }
@@ -903,7 +957,7 @@ index 6cf9bc6..fbef1a9 100644
              SettingRow::Resolution => settings::RESOLUTIONS
                  .iter()
                  .find(|(value, _)| *value == s.resolution)
-@@ -2131,11 +2169,13 @@ impl App {
+@@ -2131,11 +2170,13 @@ impl App {
          let before = self.stream_settings.clone();
          let s = &mut self.stream_settings;
          match row {
@@ -917,7 +971,7 @@ index 6cf9bc6..fbef1a9 100644
              SettingRow::Resolution => {
                  let values = s.resolutions();
                  s.resolution = next(&values, s.resolution.as_str(), forward, wrap).to_owned();
-@@ -2188,7 +2228,7 @@ impl App {
+@@ -2188,7 +2229,7 @@ impl App {
          // only the row changed here is saved as shown.
          let mut saved = self.stream_settings.clone();
          let chosen = self.load_settings();
@@ -926,7 +980,7 @@ index 6cf9bc6..fbef1a9 100644
              saved.resolution = chosen.resolution;
              saved.fps = chosen.fps;
          }
-@@ -2349,16 +2389,19 @@ impl App {
+@@ -2349,16 +2390,19 @@ impl App {
              below = rect.y + rect.h;
          }
  
@@ -948,7 +1002,33 @@ index 6cf9bc6..fbef1a9 100644
                  let mut note = tr!("Changes apply to the next game you start.", "Los cambios se aplican al próximo juego que inicies.").to_owned();
                  if row == SettingRow::Region && let Some(lowest) = &lowest_ping_note {
                      note = format!("{lowest} {note}");
-@@ -2522,11 +2565,22 @@ fn stats_rows(profile: Option<&Profile>, stats: Option<&Stats>) -> Vec<(&'static
+@@ -2491,15 +2535,16 @@ fn stats_rows(profile: Option<&Profile>, stats: Option<&Stats>) -> Vec<(&'static
+             rows.push((tr!("Server", "Servidor"), server.join(" · "), false));
+         }
+     }
+-    match stats.picture {
+-        // The TV's own counts: what arrives is not always what it shows.
+-        Some(picture) => {
+-            rows.push((tr!("Frames arriving", "Cuadros que llegan"), number(stats.fps, 0, "fps"), false));
+-            let short = stats.fps.is_some_and(|fps| f64::from(picture.shown) + 2.0 < fps);
+-            rows.push((tr!("Frames the TV shows", "Cuadros que muestra la TV"), format!("{} fps", picture.shown), short));
+-            rows.push((tr!("Late frames", "Cuadros tarde"), format!("{} /s", picture.late + picture.dropped), picture.late + picture.dropped > 2));
+-        }
+-        None => rows.push((tr!("Frame rate", "Cuadros por segundo"), number(stats.fps, 1, "fps"), false)),
++    if stats.received_fps.is_some() {
++        rows.push((tr!("Frames received", "Cuadros recibidos"), number(stats.received_fps, 0, "fps"), false));
++    }
++    let behind = stats.received_fps.zip(stats.fps).is_some_and(|(received, accepted)| received > accepted + 3.0);
++    rows.push((tr!("Decoder accepted", "Aceptados"), number(stats.fps, 0, "fps"), behind));
++    if let Some(picture) = stats.picture {
++        let short = stats.fps.is_some_and(|fps| f64::from(picture.shown) + 3.0 < fps);
++        rows.push((tr!("TV displayed", "Mostrados"), format!("{} fps", picture.shown), short));
++        rows.push((tr!("TV drops", "Descartados"), format!("{} /s", picture.dropped), picture.dropped > 0));
++        rows.push((tr!("Long feed gaps", "Pausas de video"), format!("{} /s", picture.late), false));
+     }
+     let mut bitrate = number(stats.bitrate_mbps, 1, "Mbps");
+     if let (Some(_), Some(max)) = (stats.bitrate_mbps, profile.and_then(|p| p.max_bitrate_mbps)) {
+@@ -2522,11 +2567,22 @@ fn stats_rows(profile: Option<&Profile>, stats: Option<&Stats>) -> Vec<(&'static
          let lag = stats.display_lag_ms.map(|ms| ms as f64);
          rows.push((tr!("Display lag", "Retraso de pantalla"), number(lag, 0, "ms"), lag.is_some_and(|ms| ms > 100.0)));
      }
@@ -1433,7 +1513,7 @@ index 9ffcefa..7c0961f 100644
  static FAST_1440P_REFUSED: AtomicBool = AtomicBool::new(false);
  
 diff --git a/crates/gfn-sink/src/starfish.rs b/crates/gfn-sink/src/starfish.rs
-index 580c7a4..237766a 100644
+index 580c7a4..1de2251 100644
 --- a/crates/gfn-sink/src/starfish.rs
 +++ b/crates/gfn-sink/src/starfish.rs
 @@ -1,12 +1,10 @@
@@ -1556,7 +1636,7 @@ index 580c7a4..237766a 100644
              self.max_feed_us,
              self.max_gap_us,
          );
-@@ -210,15 +184,7 @@ impl VideoDecoder for StarfishDecoder {
+@@ -210,21 +184,13 @@ impl VideoDecoder for StarfishDecoder {
          };
          self.last_index = frame.frame_index;
          let pts = self.pacer.stamp(arrival, if skipped < 600 { skipped } else { 0 });
@@ -1573,6 +1653,13 @@ index 580c7a4..237766a 100644
          // A full source buffer means the decoder is behind; waiting only adds latency.
          let started = Instant::now();
          if let Some(last) = self.stats.last_feed {
+             let gap = started - last;
+             self.stats.max_gap_us = self.stats.max_gap_us.max(gap.as_micros());
+-            // Half a frame late: the screen shows the previous picture once more.
++            // A long gap between submissions is independent of drops reported by the TV.
+             if gap.as_micros() * u128::from(self.fps.max(1)) > 1_500_000 {
+                 self.picture.counts.late += 1;
+             }
 @@ -243,15 +209,15 @@ impl VideoDecoder for StarfishDecoder {
          let mut restart = false;
          for event in self.video.events().try_iter() {
@@ -1980,7 +2067,7 @@ index d8b63b1..679931f 100644
      fn discontinuity_requests_a_keyframe() {
          let (video, decoded, feedback) = pipeline(60);
 diff --git a/crates/gfn-starfish/src/lib.rs b/crates/gfn-starfish/src/lib.rs
-index 90bf9dc..db885fb 100644
+index 90bf9dc..3db0189 100644
 --- a/crates/gfn-starfish/src/lib.rs
 +++ b/crates/gfn-starfish/src/lib.rs
 @@ -13,6 +13,7 @@ mod payload;
@@ -2076,7 +2163,26 @@ index 90bf9dc..db885fb 100644
              b'B' => FeedResult::BufferFull,
              _ => FeedResult::Error,
          }
-@@ -405,6 +444,7 @@ fn picture_size(info: &str) -> Option<(u32, u32)> {
+@@ -294,7 +333,17 @@ impl StarfishVideo {
+             return;
+         }
+         let (media_id, source_info, frames) = {
+-            let mut session = lock_session();
++            // Once bound, only format changes need attention. If a callback
++            // holds the lock, leave the update pending for the next frame.
++            let mut session = if self.stage == Stage::Streaming {
++                match SESSION.try_lock() {
++                    Ok(guard) => guard,
++                    Err(std::sync::TryLockError::WouldBlock) => return,
++                    Err(std::sync::TryLockError::Poisoned(err)) => err.into_inner(),
++                }
++            } else {
++                lock_session()
++            };
+             let Some(state) = session.as_mut().filter(|s| s.epoch == self.epoch) else {
+                 return;
+             };
+@@ -405,6 +454,7 @@ fn picture_size(info: &str) -> Option<(u32, u32)> {
  }
  
  fn on_pipeline_event(epoch: c_uint, raw_kind: c_int, num: i64, message: &str) {
@@ -2084,7 +2190,7 @@ index 90bf9dc..db885fb 100644
      let kind = webos4_kind(raw_kind, webos5_numbering());
      let mut session = lock_session();
      let current = session.as_mut().filter(|s| s.epoch == epoch);
-@@ -450,7 +490,7 @@ fn on_pipeline_event(epoch: c_uint, raw_kind: c_int, num: i64, message: &str) {
+@@ -450,7 +500,7 @@ fn on_pipeline_event(epoch: c_uint, raw_kind: c_int, num: i64, message: &str) {
          }
      }
      let event = match kind {
@@ -2093,7 +2199,7 @@ index 90bf9dc..db885fb 100644
          CB_ERROR => Event::Error { code: num, message: message.to_owned() },
          _ => Event::Other { kind, num },
      };
-@@ -561,12 +601,43 @@ mod tests {
+@@ -561,12 +611,43 @@ mod tests {
          let (tx, rx) = sync_channel(EVENT_BACKLOG);
          *lock_session() = Some(SessionState { epoch: 7, events: Some(tx), ..Default::default() });
          on_pipeline_event(6, CB_FRAME_READY, 1, "");
@@ -2138,6 +2244,75 @@ index 90bf9dc..db885fb 100644
      #[test]
      fn captures_media_id_and_source_info_verbatim() {
          let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+diff --git a/crates/gfn-starfish/src/pacing.rs b/crates/gfn-starfish/src/pacing.rs
+index f0b5894..03f7f40 100644
+--- a/crates/gfn-starfish/src/pacing.rs
++++ b/crates/gfn-starfish/src/pacing.rs
+@@ -54,7 +54,19 @@ impl Pacer {
+                 self.late.pop_front();
+             }
+             self.late.push_back(late);
+-            if self.late.len() == WINDOW {
++            // A 120 fps session can deliver e.g. 90 consecutive pictures per second.
++            // At that rate the grid used to slip 50 ms before a full window and
++            // repeatedly reset. After three sustained misses, advance one whole
++            // display slot. No sleep, repeated frames or changes to the input queue.
++            if self.interval == 1_000_000_000 / 120
++                && self.late.len() >= 3
++                && self.late.iter().rev().take(3).all(|&d| d >= self.interval + LEAD)
++            {
++                pts += self.interval;
++                for d in &mut self.late {
++                    *d -= self.interval;
++                }
++            } else if self.late.len() == WINDOW {
+                 let least = self.late.iter().copied().min().unwrap_or(0);
+                 let shift = if least > LAG || !self.aligned { least } else { 0 };
+                 self.aligned = true;
+@@ -86,6 +98,43 @@ mod tests {
+         stamps.windows(2).map(|pair| pair[1] - pair[0]).collect()
+     }
+ 
++    #[test]
++    fn variable_120_stream_stays_on_grid_without_periodic_stalls() {
++        let tick = 1_000_000_000 / 120;
++        for fps in [87, 90, 93, 110, 120] {
++            let mut pacer = Pacer::new(120);
++            let mut previous = 0;
++            for n in 0..1_200 {
++                let arrival = n * 1_000_000_000 / fps + jitter(n) / 2;
++                let pts = pacer.stamp(arrival, 0);
++                if n != 0 {
++                    let delta = pts - previous;
++                    assert!((delta - tick).abs() < 1_000 || (fps != 120 && delta == 2 * tick), "{fps} fps, frame {n}: {delta}");
++                    assert!((-LEAD..=32 * MS).contains(&(arrival - pts)));
++                }
++                previous = pts;
++            }
++        }
++    }
++
++    #[test]
++    fn fast_grid_survives_wifi_bursts_index_gaps_and_recovery() {
++        let tick = 1_000_000_000 / 120;
++        let mut pacer = Pacer::new(120);
++        for n in 0..100 {
++            assert_eq!(pacer.stamp(n * tick + jitter(n), 0), n * tick);
++        }
++        assert_eq!(pacer.stamp(104 * tick, 4), 104 * tick);
++        let mut last = 104 * tick;
++        for n in 105..320 {
++            let arrival = n.max(120) * tick;
++            let pts = pacer.stamp(arrival, 0);
++            assert!(pts > last);
++            if n > 150 { assert!((pts - arrival).abs() <= LEAD); }
++            last = pts;
++        }
++    }
++
+     #[test]
+     fn jitter_does_not_reach_the_timestamps() {
+         let mut pacer = Pacer::new(60);
 diff --git a/crates/gfn-starfish/src/payload.rs b/crates/gfn-starfish/src/payload.rs
 index 7eb6360..560f881 100644
 --- a/crates/gfn-starfish/src/payload.rs
@@ -2161,7 +2336,7 @@ index 7eb6360..560f881 100644
      fn only_pictures_larger_or_faster_than_full_hd_at_60_declare_an_envelope() {
          assert!(!needs_envelope(1920, 1080, 60));
 diff --git a/pkg/appinfo.json b/pkg/appinfo.json
-index c4ea15b..6a3450e 100644
+index c4ea15b..f010008 100644
 --- a/pkg/appinfo.json
 +++ b/pkg/appinfo.json
 @@ -1,11 +1,11 @@
@@ -2170,7 +2345,7 @@ index c4ea15b..6a3450e 100644
 -  "version": "1.4.3",
 -  "vendor": "GFNwebOS",
 +  "id": "local.gfn.c9test",
-+  "version": "1.4.10",
++  "version": "1.4.11",
 +  "vendor": "Thomas Jongstra",
    "type": "native",
    "main": "gfn-app",
@@ -2243,7 +2418,7 @@ index bf2f227..21af3b4 100644
      fn nested_negotiated_codec_overrides_feature_hints_without_guessing() {
          let base = Url::parse(DEFAULT_STREAMING_BASE).unwrap();
 diff --git a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/lib.rs b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/lib.rs
-index fdb18b0..52b55da 100644
+index fdb18b0..f6ca634 100644
 --- a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/lib.rs
 +++ b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/lib.rs
 @@ -42,7 +42,7 @@ use microphone::MicrophoneController;
@@ -2255,7 +2430,73 @@ index fdb18b0..52b55da 100644
  
  #[derive(Clone)]
  pub struct EventSender {
-@@ -2914,16 +2914,8 @@ fn media_stream_config(context: &SessionContext) -> MediaStreamConfig {
+@@ -2369,6 +2369,7 @@ struct NvstMediaFeedbackState {
+     telemetry_bytes: u64,
+     telemetry_started: bool,
+     previous_socket_receive_bytes: u64,
++    previous_assembled: Option<u64>,
+     peak_bitrate_mbps: f64,
+     decode_timings: Option<DecodeTimingsReport>,
+     decode_progress: DecodeProgressWatchdog,
+@@ -2389,6 +2390,7 @@ impl NvstMediaFeedbackState {
+             telemetry_bytes: 0,
+             telemetry_started: false,
+             previous_socket_receive_bytes: 0,
++            previous_assembled: None,
+             peak_bitrate_mbps: 0.0,
+             decode_timings: None,
+             decode_progress: DecodeProgressWatchdog::default(),
+@@ -2404,12 +2406,22 @@ fn flush_nvst_telemetry<R: NvstSessionResources>(
+     resources: &R,
+     state: &mut NvstMediaFeedbackState,
+ ) {
+-    let elapsed = state.telemetry_window_started.elapsed();
++    let sampled_at = Instant::now();
++    let elapsed = sampled_at.duration_since(state.telemetry_window_started);
+     if elapsed < Duration::from_secs(1) {
+         return;
+     }
+     let elapsed_seconds = elapsed.as_secs_f64();
+     let frames_per_second = state.telemetry_frames as f64 / elapsed_seconds;
++    // Count complete access units before delivery to the video queue, over the
++    // same interval as decoder acceptance. A missing baseline stays unknown.
++    let stages = resources.frame_stage_timings();
++    let assembled = stages.map(|stage| stage.assembled_frames_total);
++    let received_fps = assembled
++        .zip(state.previous_assembled)
++        .and_then(|(total, previous)| total.checked_sub(previous))
++        .map(|delta| delta as f64 / elapsed_seconds);
++    state.previous_assembled = assembled;
+     let bitrate_mbps = state.telemetry_bytes as f64 * 8.0 / elapsed_seconds / 1_000_000.0;
+     let socket_bytes = resources.socket_receive_bytes();
+     let receive_bitrate_mbps = socket_bytes.and_then(|bytes| {
+@@ -2427,6 +2439,7 @@ fn flush_nvst_telemetry<R: NvstSessionResources>(
+         "telemetry",
+         json!({
+             "framesPerSecond": frames_per_second,
++            "receivedFps": received_fps,
+             "bitrateMbps": bitrate_mbps,
+             "receiveBitrateMbps": receive_bitrate_mbps,
+             "peakBitrateMbps": state.peak_bitrate_mbps,
+@@ -2435,7 +2448,7 @@ fn flush_nvst_telemetry<R: NvstSessionResources>(
+             "inputDelayMaxMs": input_delay.map(|delay| delay.1),
+             "jitterMs": network.map(|metrics| metrics.0),
+             "packetLossPercent": network.map(|metrics| metrics.1),
+-            "frameStageTimings": frame_stage_timings_event(resources.frame_stage_timings()),
++            "frameStageTimings": frame_stage_timings_event(stages),
+             "decodeTimeMs": state.decode_timings.and_then(|timings| timings.call)
+                 .map(|stage| stage.p50_us as f64 / 1_000.0),
+             "decoderResidenceMs": state.decode_timings.and_then(|timings| timings.residence)
+@@ -2446,7 +2459,7 @@ fn flush_nvst_telemetry<R: NvstSessionResources>(
+             "startId": state.start_id,
+         }),
+     ));
+-    state.telemetry_window_started = Instant::now();
++    state.telemetry_window_started = sampled_at;
+     state.telemetry_frames = 0;
+     state.telemetry_bytes = 0;
+ }
+@@ -2914,16 +2927,8 @@ fn media_stream_config(context: &SessionContext) -> MediaStreamConfig {
          })
          .filter(|(width, height)| (48..=4096).contains(width) && (48..=2304).contains(height))
          .unwrap_or((1920, 1080));
@@ -2274,7 +2515,42 @@ index fdb18b0..52b55da 100644
      let bitrate_mbps = context
          .settings
          .get("maxBitrateMbps")
-@@ -5931,6 +5923,22 @@ mod tests {
+@@ -3815,6 +3820,34 @@ mod tests {
+         assert_eq!(resources.keyframe_requests.load(Ordering::Relaxed), 3);
+     }
+ 
++    #[test]
++    fn ingress_is_independent_of_acceptance_and_handles_counter_resets() {
++        let (sender, receiver) = std::sync::mpsc::channel();
++        let sender = EventSender::unbounded(sender);
++        let mut state = NvstMediaFeedbackState::new(true);
++        let mut sample = |total: Option<u64>| {
++            let resources = TestNvstResources {
++                frame_stage_timings: total.map(|assembled_frames_total| FrameStageTimings {
++                    assembled_frames_total,
++                    ..Default::default()
++                }),
++                ..Default::default()
++            };
++            state.telemetry_window_started = Instant::now() - Duration::from_secs(1);
++            state.telemetry_frames = 87;
++            flush_nvst_telemetry(&sender, &resources, &mut state);
++            receiver.try_recv().unwrap()
++        };
++        assert!(sample(Some(401))["receivedFps"].is_null());
++        let next = sample(Some(521));
++        let ratio = next["receivedFps"].as_f64().unwrap() / next["framesPerSecond"].as_f64().unwrap();
++        assert!((ratio - 120.0 / 87.0).abs() < 1e-6);
++        assert!(sample(Some(10))["receivedFps"].is_null());
++        assert_eq!(sample(Some(10))["receivedFps"], json!(0.0));
++        assert!(sample(None)["receivedFps"].is_null());
++        assert!(sample(Some(140))["receivedFps"].is_null());
++    }
++
+     #[test]
+     fn telemetry_reports_only_measured_frame_stage_timings() {
+         let (sender, receiver) = std::sync::mpsc::channel();
+@@ -5931,6 +5964,22 @@ mod tests {
          );
      }
  
@@ -2323,10 +2599,25 @@ index bc4b4ee..0f13df5 100644
  pub use frame_stage_timing::{FrameStageTimings, StageSummary};
  pub use nvst_haptics::{NvstControllerRumble, NvstHaptics};
 diff --git a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst.rs b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst.rs
-index a221803..ddcb51c 100644
+index a221803..2c76bc0 100644
 --- a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst.rs
 +++ b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst.rs
-@@ -3215,7 +3215,7 @@ impl VideoAccessUnitAssembler {
+@@ -884,6 +884,14 @@ impl NvstFeedbackState {
+             .pending_nacks
+             .lock()
+             .unwrap_or_else(std::sync::PoisonError::into_inner);
++        // Most packets arrive in order. Only rebuild the queue to split or
++        // remove a range when this packet actually fills a hole.
++        if !pending
++            .iter()
++            .any(|range| (range.first..=range.last).contains(&received_index))
++        {
++            return false;
++        }
+         let mut updated = VecDeque::with_capacity(pending.len().saturating_add(1));
+         let mut resolved = false;
+         while let Some(range) = pending.pop_front() {
+@@ -3215,7 +3223,7 @@ impl VideoAccessUnitAssembler {
                  });
              }
          }
@@ -2335,7 +2626,7 @@ index a221803..ddcb51c 100644
          if !self.first_access_unit_logged {
              self.first_access_unit_logged = true;
              eprintln!(
-@@ -3237,34 +3237,51 @@ impl VideoAccessUnitAssembler {
+@@ -3237,34 +3245,51 @@ impl VideoAccessUnitAssembler {
              timestamp,
              frame_index: header.frame_index,
              first_stream_packet_index,
@@ -2402,7 +2693,7 @@ index a221803..ddcb51c 100644
  }
  
  fn video_picture_payload(codec: NvstVideoCodec, payload: &[u8]) -> Option<&[u8]> {
-@@ -3301,31 +3318,6 @@ fn video_picture_payload(codec: NvstVideoCodec, payload: &[u8]) -> Option<&[u8]>
+@@ -3301,31 +3326,6 @@ fn video_picture_payload(codec: NvstVideoCodec, payload: &[u8]) -> Option<&[u8]>
      }
  }
  
@@ -2434,7 +2725,91 @@ index a221803..ddcb51c 100644
  fn find_annex_b_start_code(bytes: &[u8]) -> Option<(usize, usize)> {
      for (offset, prefix) in bytes.windows(3).enumerate() {
          if prefix == [0, 0, 1] {
-@@ -4415,7 +4407,7 @@ impl NvstVideoReceiver {
+@@ -3502,6 +3502,9 @@ struct FecBlock {
+     layout: FecPacketLayout,
+     base_index: u64,
+     shards: Vec<Option<RtpPacket>>,
++    // Track distinct arrivals so readiness is constant time even on large keyframes.
++    received: usize,
++    missing_data: usize,
+     repair_failed: bool,
+ }
+ 
+@@ -3728,6 +3731,8 @@ impl FecBlock {
+             layout,
+             base_index: packet_index.saturating_sub(layout.shard_index as u64),
+             shards: (0..total).map(|_| None).collect(),
++            received: 0,
++            missing_data: layout.data_shards,
+             repair_failed: false,
+         }
+     }
+@@ -3777,6 +3782,10 @@ impl FecBlock {
+             });
+         }
+         *slot = Some(packet);
++        self.received += 1;
++        if layout.shard_index < self.layout.data_shards {
++            self.missing_data -= 1;
++        }
+         // A newly arrived data or parity shard can make a previously failed reconstruction
+         // solvable. Permit one new attempt, but do not spin on every unrelated packet.
+         self.repair_failed = false;
+@@ -3788,14 +3797,11 @@ impl FecBlock {
+     }
+ 
+     fn has_enough_shards(&self) -> bool {
+-        self.shards.iter().filter(|shard| shard.is_some()).count() >= self.layout.data_shards
++        self.received >= self.layout.data_shards
+     }
+ 
+     fn finish(mut self, shard_len: usize) -> Result<(Vec<RtpPacket>, usize), NvstDropReason> {
+-        let missing_data = self.shards[..self.layout.data_shards]
+-            .iter()
+-            .filter(|shard| shard.is_none())
+-            .count();
++        let missing_data = self.missing_data;
+         if missing_data == 0 {
+             return Ok((
+                 self.shards[..self.layout.data_shards]
+@@ -4074,10 +4080,14 @@ impl FecReorderBuffer {
+                     base + (completed.layout.data_shards + completed.layout.parity_shards) as u64;
+                 // Only reconstruction can fail. Healthy blocks move their RTP
+                 // buffers straight to assembly without copying the video payload.
+-                let repair_backup = completed.missing_data_range().map(|_| completed.clone());
++                let repair_backup = (completed.missing_data != 0).then(|| completed.clone());
+                 match completed.finish(self.shard_len) {
+                     Ok((mut ready, repaired)) => {
+-                        result.ready.append(&mut ready);
++                        if result.ready.is_empty() {
++                            result.ready = ready;
++                        } else {
++                            result.ready.append(&mut ready);
++                        }
+                         result.fec_repaired += repaired;
+                         self.completed_through = Some(completed_through);
+                         self.gap_wait = None;
+@@ -4238,15 +4248,17 @@ impl SrtcpSender {
+     /// SSRC is known. Returns `None` when it is not yet time or nothing to report on.
+     fn poll_receiver_report(
+         &mut self,
+-        report: Option<RtcpReportBlock>,
++        feedback: &NvstFeedbackState,
+         now: Instant,
+     ) -> Option<Vec<u8>> {
+-        let report = report?;
+         if let Some(last) = self.last_sent
+             && now.duration_since(last) < SRTCP_RR_INTERVAL
+         {
+             return None;
+         }
++        // A snapshot advances the loss interval. Take it only for a due report,
++        // otherwise every intervening packet would reset the baseline.
++        let report = feedback.report_snapshot(true)?;
+         self.last_sent = Some(now);
+         let index = self.next_index;
+         self.next_index = self.next_index.wrapping_add(1);
+@@ -4415,7 +4427,7 @@ impl NvstVideoReceiver {
          if self.state != NvstReceiverState::Running {
              return None;
          }
@@ -2443,7 +2818,16 @@ index a221803..ddcb51c 100644
          let epoch_at = self.frame_progress.first_authenticated_at;
          let base = if !self.frame_progress.first_keyframe_assembled {
              epoch_at?
-@@ -7554,6 +7546,7 @@ fn run_nvst_udp_receiver(
+@@ -4691,7 +4703,7 @@ impl NvstVideoReceiver {
+         }
+         self.srtcp
+             .as_mut()?
+-            .poll_receiver_report(self.config.feedback.report_snapshot(true), now)
++            .poll_receiver_report(&self.config.feedback, now)
+     }
+ 
+     /// Elapsed-since-start receive counters for ground-truth timing that does not
+@@ -7554,6 +7566,7 @@ fn run_nvst_udp_receiver(
      let mut receiver_reports_sent = 0_u64;
      let stats_origin = Instant::now();
      let mut last_stats_log = Instant::now();
@@ -2451,7 +2835,7 @@ index a221803..ddcb51c 100644
      let mut reported_port_unreachable = false;
      loop {
          loop {
-@@ -7783,7 +7776,13 @@ fn run_nvst_udp_receiver(
+@@ -7783,7 +7796,13 @@ fn run_nvst_udp_receiver(
          }
          let packets_stalled = timeout.is_some();
          forward_optional(&event_sender, timeout);
@@ -2466,7 +2850,7 @@ index a221803..ddcb51c 100644
              && let Some(event) = receiver.poll_frame_progress(
                  now,
                  NvstFrameProgressPolicy {
-@@ -10402,28 +10401,72 @@ mod tests {
+@@ -10402,28 +10421,72 @@ mod tests {
      #[test]
      fn strips_a_terminal_access_unit_delimiter_before_decoder_submission() {
          let mut bytes = vec![0, 0, 0, 1, 0x65, 0xaa, 0, 0, 0, 1, 0x09, 0xf0];
@@ -2549,6 +2933,96 @@ index a221803..ddcb51c 100644
      #[test]
      fn assembles_a_single_packet_frame_without_the_picture_data_flag() {
          let header = NvVideoPacket {
+@@ -11119,6 +11182,43 @@ mod tests {
+             .expect("nearby unseen packet remains admissible");
+     }
+ 
++    #[test]
++    fn fec_readiness_counts_only_distinct_shards_and_preserves_data_order() {
++        let layout = |shard_index| FecPacketLayout {
++            frame_index: 7,
++            block_index: 0,
++            last_block_index: 0,
++            shard_index,
++            data_shards: 3,
++            parity_shards: 1,
++        };
++        let packet = |index: u64| {
++            let plaintext = build_plaintext_rtp(index as u16, FLAG_CONTAINS_PIC_DATA, 7, &[42]);
++            RtpPacket {
++                index,
++                header: RtpHeader::parse(&plaintext).unwrap(),
++                plaintext,
++                origin: RtpPacketOrigin::Authenticated,
++            }
++        };
++        let mut block = FecBlock::new(layout(0), 100);
++        assert_eq!(block.insert(layout(2), packet(102)), None);
++        assert_eq!(block.insert(layout(0), packet(100)), None);
++        assert_eq!(
++            block.insert(layout(0), packet(100)),
++            Some(NvstDropReason::DuplicateRtpPacket { index: 100 })
++        );
++        assert!(!block.has_enough_shards());
++        assert_eq!(block.insert(layout(3), packet(103)), None);
++        assert!(block.has_enough_shards());
++        assert_eq!(block.missing_data, 1);
++        // A successor block can receive the last data shard while waiting its turn.
++        assert_eq!(block.insert(layout(1), packet(101)), None);
++        let (ready, repairs) = block.finish(48).unwrap();
++        assert_eq!(repairs, 0);
++        assert_eq!(ready.iter().map(|p| p.index).collect::<Vec<_>>(), [100, 101, 102]);
++    }
++
+     #[test]
+     fn fec_block_reconstructs_a_missing_shard_inside_a_multiblock_frame() {
+         let base_index = 4_000_u64;
+@@ -11686,6 +11786,22 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn polling_between_receiver_reports_preserves_the_loss_interval() {
++        let config = config();
++        let feedback = config.feedback();
++        let mut receiver = NvstVideoReceiver::new(config);
++        let now = Instant::now();
++        feedback.publish_stream(7, 10, 1_000, now);
++        assert!(receiver.poll_receiver_report(now).is_some());
++        let midway = now + SRTCP_RR_INTERVAL / 2;
++        feedback.publish_stream(7, 12, 2_800, midway);
++        assert!(receiver.poll_receiver_report(midway).is_none());
++        assert_eq!(*feedback.report_prior.lock().unwrap(), (1, 1));
++        assert!(receiver.poll_receiver_report(now + SRTCP_RR_INTERVAL).is_some());
++        assert_eq!(*feedback.report_prior.lock().unwrap(), (3, 2));
++    }
++
+     #[test]
+     fn raw_receiver_report_is_disabled_when_rtcp_is_on_sctp() {
+         let mut handoff = legacy_handoff();
+@@ -11771,6 +11887,22 @@ mod tests {
+         assert_eq!(&packet[packet.len() - 4..], &[0, 61, 0x0f, 0xff]);
+     }
+ 
++    #[test]
++    fn ordinary_packets_leave_nack_storage_and_pending_ranges_alone() {
++        let feedback = NvstFeedbackState::default();
++        let now = Instant::now();
++        let capacity = || feedback.pending_nacks.lock().unwrap().capacity();
++        let initial = capacity();
++        assert!(!feedback.resolve_nack(7));
++        assert_eq!(capacity(), initial);
++        feedback.request_nack(10, 12, now);
++        let queued = capacity();
++        assert!(!feedback.resolve_nack(9));
++        assert!(!feedback.resolve_nack(13));
++        assert_eq!(capacity(), queued);
++        assert_eq!(feedback.take_nack(now, None), Some((10, 12)));
++    }
++
+     #[test]
+     fn pending_nack_ranges_are_chunked_without_discarding_tail() {
+         let feedback = NvstFeedbackState::default();
 diff --git a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst_udp_pump.rs b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst_udp_pump.rs
 index 4f947a3..c4b4541 100644
 --- a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst_udp_pump.rs

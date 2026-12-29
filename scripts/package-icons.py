@@ -12,7 +12,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = "local.gfn.c9test"
-VERSION = "1.4.10"
+VERSION = "1.4.11"
 DIR = f"usr/palm/applications/{APP}"
 PKG = f"usr/palm/packages/{APP}/packageinfo.json"
 COLORS = {

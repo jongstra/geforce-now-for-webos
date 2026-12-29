@@ -192,7 +192,7 @@ private func scheduler(_ root: URL, _ received: String) throws {
 
     let session = try TVSession(resources)
     defer { session.clear() }
-    try require(session.appID == "local.gfn.c9test" && session.filename == "local.gfn.c9test_1.4.10_arm.ipk",
+    try require(session.appID == "local.gfn.c9test" && session.filename == "local.gfn.c9test_1.4.11_arm.ipk",
                 "Unexpected TV application or version")
     try session.prepare()
     try require(try permissions(session.base) == 0o700, "TV key directory permissions")
