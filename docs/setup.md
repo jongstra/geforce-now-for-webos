@@ -2,14 +2,15 @@
 
 [Start here](../README.md#install-and-play) · [Renewal](#keep-developer-mode-active) · [Icons](#pick-a-home-icon) · [Privacy](#what-gets-saved)
 
-## Install from Windows
+## Install with webOS Dev Manager
 
-On Windows 10 or 11, [download the installer ZIP](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-Installer-macOS.zip) and select **Extract All**. Open the extracted folder `GFN Installer.app/Contents/Resources/`. Use the `.ipk` there for Eclipse or the one in a [design subfolder](#pick-a-home-icon) such as `ribbon/`. The installer and optional weekly backup run on macOS only.
+Use this route on **Windows, Linux or Mac**. You only need the computer for setup and updates. You can enable **Renew on launch** on the TV. The optional weekly Mac backup requires GFN Installer.
 
-1. Download [webOS Dev Manager for Windows](https://github.com/webosbrew/dev-manager-desktop#download). Use the x64 MSI on a typical Intel or AMD PC.
-2. Connect the PC and TV to the same home network. Open LG’s **Developer Mode** app on the TV, sign in, enable **Dev Mode Status** and let the TV restart. Reopen Developer Mode and enable **Key Server**.
-3. In Dev Manager add the TV in **Developer Mode** using its IP address and passphrase. Under **Apps**, click **Install** and select the IPK. Keep **Dev Mode Status** on and turn off **Key Server** after installation.
-4. Open **GFN** on the TV, [pair a controller](../README.md#3-start-a-game) and [choose a renewal method](#keep-developer-mode-active). The PC can be off during play.
+1. [Download GFN-webOS.ipk](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS.ipk) or [pick a different icon](#pick-a-home-icon). Save one file and leave it unopened.
+2. Install [webOS Dev Manager](https://github.com/webosbrew/dev-manager-desktop#download) for your computer. On Windows 10 or later, choose the x64 MSI for most PCs. On Debian or Ubuntu, use the matching `.deb`. Other Linux distributions can use the AppImage. On macOS, use the universal DMG.
+3. Connect the computer and TV to the same home network. On the TV, install **Developer Mode** from LG Apps, sign in, enable **Dev Mode Status** and let the TV restart. Reopen Developer Mode and enable **Key Server**.
+4. In Dev Manager, add the TV using **Developer Mode**. Enter the TV’s IP address and passphrase. Under **Apps → Install**, select the downloaded `.ipk`.
+5. Turn off **Key Server** and leave **Dev Mode Status** on. Open **GFN** on the TV, [start a game](../README.md#3-start-a-game) and [set up renewal](#keep-developer-mode-active).
 
 ## Troubleshooting
 
@@ -66,19 +67,19 @@ The helper contacts LG directly using the [webOS Dev Manager approach](https://g
 
 Choose one during installation. **Eclipse** is the default. The Mac installer remembers the last successful choice. All seven use the same player and TV app ID (`local.gfn.c9test`). Only the selected package goes to the TV.
 
-| | TV Home icon | Package for manual installation |
+| | TV Home icon | Download one TV package |
 | --- | --- | --- |
-| ![Eclipse](../tv/icons/eclipse/80.png) | **Eclipse (default)** | `build/local.gfn.c9test_1.4.9_arm.ipk` |
-| ![Green G](../tv/icons/swirl/80.png) | Green G | `build/swirl/local.gfn.c9test_1.4.9_arm.ipk` |
-| ![Sunset](../tv/icons/sunset/80.png) | Sunset | `build/sunset/local.gfn.c9test_1.4.9_arm.ipk` |
-| ![Orbit](../tv/icons/orbit/80.png) | Orbit | `build/orbit/local.gfn.c9test_1.4.9_arm.ipk` |
-| ![Folded G](../tv/icons/fold/80.png) | Folded G | `build/fold/local.gfn.c9test_1.4.9_arm.ipk` |
-| ![Racing](../tv/icons/racing/80.png) | Racing | `build/racing/local.gfn.c9test_1.4.9_arm.ipk` |
-| ![Ribbon](../tv/icons/ribbon/80.png) | Ribbon | `build/ribbon/local.gfn.c9test_1.4.9_arm.ipk` |
+| ![Eclipse](../tv/icons/eclipse/80.png) | **Eclipse (default)** | [GFN-webOS.ipk](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS.ipk) |
+| ![Green G](../tv/icons/swirl/80.png) | Green G | [GFN-webOS-swirl.ipk](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS-swirl.ipk) |
+| ![Sunset](../tv/icons/sunset/80.png) | Sunset | [GFN-webOS-sunset.ipk](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS-sunset.ipk) |
+| ![Orbit](../tv/icons/orbit/80.png) | Orbit | [GFN-webOS-orbit.ipk](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS-orbit.ipk) |
+| ![Folded G](../tv/icons/fold/80.png) | Folded G | [GFN-webOS-fold.ipk](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS-fold.ipk) |
+| ![Racing](../tv/icons/racing/80.png) | Racing | [GFN-webOS-racing.ipk](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS-racing.ipk) |
+| ![Ribbon](../tv/icons/ribbon/80.png) | Ribbon | [GFN-webOS-ribbon.ipk](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-webOS-ribbon.ipk) |
 
 ### Update or switch icons
 
-Close any running game. To change the icon, reconnect, choose a design and select **Install and open**. The Mac remembers the last successful selection. To update the player, [build the latest source](build-tv.md#build) and repeat the installation. Automatic player updates are disabled.
+Close any running game. In Dev Manager, install the new IPK from the table above. With GFN Installer, use the [latest installer](../README.md#1-choose-your-download), reconnect, choose a design and select **Install and open**. Automatic player updates are disabled.
 
 Version 1.4.9 updates versions 1.4.4 through 1.4.8 in place. The new name on TV Home is **GFN**. The internal ID stays the same to preserve your existing installation.
 

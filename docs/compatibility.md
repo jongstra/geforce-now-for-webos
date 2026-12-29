@@ -1,6 +1,6 @@
 # Which LG TVs can run GFN?
 
-**The OLED55C9 is the only model with a confirmed gameplay test here.** Player 1.4.4 received and displayed 60 fps at 1920 × 1080 over Wi-Fi using H.265. Higher resolutions and other models still need testing.
+**The OLED55C9 is the only model with a confirmed gameplay test here.** Player 1.4.4 received and displayed 60 fps at 1920 × 1080 over Wi-Fi using H.265. A separate **4K** gameplay test on the same TV also ran smoothly over Wi-Fi. We don’t have a measured frame rate for that session.
 
 **Silent renewal worked on an OLED55C9PLA with firmware 05.50.00.** With weekly Mac renewal off, the 1.4.8 Ribbon build renewed on two full starts. On the second start, LG’s timer went from `999:59:19` to `1000:00:00`. This TV didn’t need the weekly fallback that opens Developer Mode.
 

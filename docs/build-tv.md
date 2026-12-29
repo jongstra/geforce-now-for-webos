@@ -12,7 +12,7 @@ Use an Apple silicon Mac running macOS 15 or later. Open Terminal and run `uname
 
 Check that `node -v`, `npm -v`, `cmake --version`, `python3 --version` and `rustup --version` all print versions. If Terminal cannot find CMake, enable its command-line tools from the CMake app.
 
-**First time here?** [Return to step 1](../README.md#1-get-the-mac-installer) and paste the command block. That block downloads the repository and does the build below for you. LG’s CLI and TV SDK are downloaded automatically.
+**First time here?** [Return to step 1](../README.md#1-choose-your-download) and paste the command block. That block downloads the repository and does the build below for you. LG’s CLI and TV SDK are downloaded automatically.
 
 ## Build
 
@@ -25,7 +25,7 @@ rustup toolchain install nightly-2026-10-08 --profile minimal --component rust-s
 open "build/GFN Installer.app"
 ```
 
-Keep Node.js installed for future TV connections. The Mac app is signed locally. [Continue with the TV](../README.md#2-connect-and-install).
+Keep Node.js installed for future TV connections. The Mac app is signed locally. [Continue with the TV](../README.md#2-connect-and-install-with-gfn-installer).
 
 ## Packages
 
@@ -53,7 +53,7 @@ The TV build runs the package comparison automatically. To run the Rust tests, a
 
 After building and testing, run `./scripts/package-mac.sh`. It checks the signature, creates `build/GFN-Installer-macOS.zip`, extracts it to verify the app and writes a SHA-256 checksum. The script runs locally. Leave the app, packages and ZIP in the ignored `build/` folder.
 
-For a public release, tag the exact source commit used to build the app. Attach the ZIP, its `.sha256` file and the matching TV source to that tag’s [GitHub Release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository). Include the Mac requirements and the local signing status in the release notes. Keep the ZIP name unchanged and mark the new version as latest. Once published, the [stable installer link](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-Installer-macOS.zip) follows that release.
+For a public release, tag the exact source commit used to build the app. Run `./scripts/package-release.sh` to collect the verified ZIP, seven individually downloadable TV packages, matching TV source and `SHA256SUMS.txt` in a new directory under `build/`. Attach the contents to that tag’s [GitHub Release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository). Include the Mac requirements and the local signing status in the release notes. Keep the ZIP name unchanged and mark the new version as latest. Once published, the [stable installer link](https://github.com/jongstra/geforce-now-for-webos/releases/latest/download/GFN-Installer-macOS.zip) follows that release.
 
 Check the download and checksum before retiring the previous installer asset where permitted. Keep the source tags intact. This updates the download without rewriting Git history.
 
