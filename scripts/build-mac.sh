@@ -8,7 +8,7 @@ dir="$root/build"
 name=local.gfn.c9test_1.4.7_arm.ipk
 ipk="${1:-$dir/$name}"
 tools="${2:-$dir/webOS-tools.tar.gz}"
-styles=(eclipse swirl sunset orbit fold racing)
+styles=(eclipse swirl sunset orbit fold racing ribbon)
 mkdir -p "$dir"
 if [[ ! -s "$tools" ]]; then "$root/scripts/prepare-tools.sh" "$tools"; fi
 stage="$(mktemp -d "$dir/.mac.XXXXXX")"

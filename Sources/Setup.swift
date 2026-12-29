@@ -24,7 +24,7 @@ func digest(_ url: URL) throws -> String {
 }
 
 enum LauncherIcon: String, CaseIterable, Sendable {
-    case eclipse, swirl, sunset, orbit, fold, racing
+    case eclipse, swirl, sunset, orbit, fold, racing, ribbon
     var title: String {
         switch self {
         case .eclipse: return "Eclipse"
@@ -33,6 +33,7 @@ enum LauncherIcon: String, CaseIterable, Sendable {
         case .orbit: return "Orbit"
         case .fold: return "Folded G"
         case .racing: return "Racing"
+        case .ribbon: return "Ribbon"
         }
     }
     var digest: String { BuildInfo.iconDigests[self] ?? "" }

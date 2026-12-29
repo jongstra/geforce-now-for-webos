@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check all six launcher packages against each other and optionally the original 1.4.7 player."""
+"""Check all launcher packages against each other and optionally the original 1.4.7 player."""
 import io
 import json
 import struct
@@ -91,7 +91,7 @@ def main():
         sys.exit(f"Usage: python3 Tests/check-icons.py [original-{VERSION}.ipk]")
     programs = licenses = None
     packages = [(None, Path(sys.argv[1]))] if len(sys.argv) == 2 else []
-    for style in ("eclipse", "swirl", "sunset", "orbit", "fold", "racing"):
+    for style in ("eclipse", "swirl", "sunset", "orbit", "fold", "racing", "ribbon"):
         folder = ROOT / "build" / ("" if style == "eclipse" else style)
         packages.append((style, folder / f"{APP}_{VERSION}_arm.ipk"))
     for style, path in packages:

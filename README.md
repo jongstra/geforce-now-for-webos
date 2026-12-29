@@ -28,7 +28,7 @@ You’ll need an LG developer account, a GeForce NOW account and a controller. C
 
 ### 1. Build the installer on your Mac
 
-Use an **Apple silicon Mac** with **macOS 15+** and **Node.js 22+**. Already have **GFN C9 Installer**? Open it and skip to step 2.
+Use an **Apple silicon Mac** with **macOS 15+** and **Node.js 22+**. If you have **GFN C9 Installer 1.4.1** or later, open it and skip to step 2.
 
 [Install the build tools](docs/build-tv.md#set-up-the-mac) once, then paste this into Terminal. Allow several minutes.
 

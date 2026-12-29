@@ -387,7 +387,7 @@ struct SetupWindow: View {
             }.controlSize(.large).frame(height:36).padding(.top,16)
         }
         .padding(.horizontal,30).padding(.top,20).padding(.bottom,21)
-        .frame(width:552,height:620,alignment:.topLeading)
+        .frame(width:636,height:620,alignment:.topLeading)
         .onAppear { model.start() }
         .interactiveDismissDisabled(model.busy)
         .onChange(of:model.busy) { _, value in

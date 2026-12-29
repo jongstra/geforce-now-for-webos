@@ -30,16 +30,16 @@ Keep Node.js installed for future TV connections. The Mac app is signed locally.
 ## Packages
 
 The default package is `build/local.gfn.c9test_1.4.7_arm.ipk` (Eclipse).
-The [other five icons](setup.md#pick-a-home-icon) have separate packages in
-subdirectories of `build/`. Keep all six in place to build the Mac installer.
+The [other six icons](setup.md#pick-a-home-icon) have separate packages in
+subdirectories of `build/`. Keep all seven in place to build the Mac installer.
 The packaging step adds the artwork and updates the metadata around the same
-1.4.7 player. All six packages share the C9 app ID, so the upstream client can
+1.4.7 player. All seven packages share the C9 app ID, so the upstream client can
 stay installed alongside it. You can build without a TV or account credentials.
 
 ## Test the build
 
 Run `python3 Tests/check-icons.py` to verify the launcher images, metadata,
-file permissions, license files and matching executables across all six packages.
+file permissions, license files and matching executables across all seven packages.
 If you have the original 1.4.7 IPK before the icon step from the same build, you can pass its path as
 an argument to compare the player binaries against it.
 
@@ -49,7 +49,7 @@ The TV build runs the package comparison automatically. To run the Rust tests, a
 
 ## What the scripts do
 
-The Mac script bundles LG’s CLI and all six packages into the installer. You do not need a global CLI installation.
+The Mac script bundles LG’s CLI and all seven packages into the installer. You do not need a global CLI installation.
 
 On first use the TV script downloads the [webOS native toolchain for Darwin arm64](https://github.com/webosbrew/native-toolchain/releases/tag/webos-d7ed7ee.6)
 with GCC 12.2.0. It checks the archive's SHA-256 before unpacking it and relocates
@@ -61,7 +61,7 @@ against commit `4d1bc2f1867cb258a0b4cb475185c95cb945ecf9` before checkout.
 It applies [the C9 changes](../tv/c9.patch) in a temporary directory under
 `build/tv/` and uses the upstream locked dependencies and ARM compiler flags.
 It remaps local source paths, runs the upstream packaging check for incompatible
-ARM instructions, and prints all six package checksums. Only the SDK is cached
+ARM instructions, and prints all seven package checksums. Only the SDK is cached
 under `build/tv/`. The checkout and intermediate binaries are temporary.
 
 The source revision, Rust toolchain, SDK archive and dependency lockfiles are
@@ -98,6 +98,6 @@ The C9 changes were made on December 28–29, 2026. This repository applies [a s
 
 Copyright © 2026 Thomas Jongstra for the original project contributions. Upstream code and assets retain their respective notices.
 
-GeForce NOW is a trademark of NVIDIA. The six launcher illustrations were generated for this community project and are included under the [MIT license](../LICENSE). They are independent artwork. See [NVIDIA’s brand guidelines](https://www.nvidia.com/en-us/about-nvidia/legal-info/logo-brand-usage/).
+GeForce NOW is a trademark of NVIDIA. The seven launcher illustrations were generated for this community project and are included under the [MIT license](../LICENSE). They are independent artwork. See [NVIDIA’s brand guidelines](https://www.nvidia.com/en-us/about-nvidia/legal-info/logo-brand-usage/).
 
 The original Mac helper, scripts, tests and documentation are [MIT licensed](../LICENSE), except for the [LG CLI material](../scripts/tools/NOTICE.md). The TV patch and resulting client follow the upstream [GPL-3.0-or-later license](../tv/COPYING). Modified files under the vendored OpenNOW directory also retain [OpenNOW's MIT notice](../tv/OpenNOW-LICENSE). Upstream third-party licenses are bundled in the TV package.

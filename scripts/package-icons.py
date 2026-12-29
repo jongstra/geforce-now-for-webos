@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply the six launcher designs without changing the player release."""
+"""Apply the launcher designs without changing the player release."""
 import hashlib
 import importlib.util
 import io
@@ -18,6 +18,7 @@ PKG = f"usr/palm/packages/{APP}/packageinfo.json"
 COLORS = {
     "eclipse": "#000000", "swirl": "#01140F", "sunset": "#270126",
     "orbit": "#000000", "fold": "#00012D", "racing": "#111317",
+    "ribbon": "#00180D",
 }
 
 

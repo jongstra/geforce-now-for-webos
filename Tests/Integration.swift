@@ -134,7 +134,8 @@ private func exercise(_ resources: URL, _ root: URL) throws {
     try require(!session.originalInstalled() && !session.removeOriginal(), "Original should be absent")
     try require(session.launch(), "New package removed with old one")
     let choices = LauncherIcon.allCases
-    try require(choices.first == .eclipse && choices.count == 6, "Expected Eclipse first and five alternatives")
+    try require(choices == [.eclipse, .swirl, .sunset, .orbit, .fold, .racing, .ribbon],
+                "Expected Eclipse first, with Ribbon as the seventh option")
     for icon in choices.dropFirst() {
         let alternate = session.base.appendingPathComponent(icon.directory + session.filename)
         let variant = try Data(contentsOf:alternate)

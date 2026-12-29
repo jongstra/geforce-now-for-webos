@@ -61,7 +61,7 @@ The helper contacts LG directly using the [webOS Dev Manager approach](https://g
 
 ## Pick a Home icon
 
-Choose one during installation. **Eclipse** is the default. All six use the same player and TV app ID (`local.gfn.c9test`). Only the selected package goes to the TV.
+Choose one during installation. **Eclipse** is the default. Mac installer **1.4.1** adds **Ribbon**. All seven use the same player and TV app ID (`local.gfn.c9test`). Only the selected package goes to the TV.
 
 | | TV Home icon | Package for manual installation |
 | --- | --- | --- |
@@ -71,12 +71,13 @@ Choose one during installation. **Eclipse** is the default. All six use the same
 | ![Orbit](../tv/icons/orbit/80.png) | Orbit | `build/orbit/local.gfn.c9test_1.4.7_arm.ipk` |
 | ![Folded G](../tv/icons/fold/80.png) | Folded G | `build/fold/local.gfn.c9test_1.4.7_arm.ipk` |
 | ![Racing](../tv/icons/racing/80.png) | Racing | `build/racing/local.gfn.c9test_1.4.7_arm.ipk` |
+| ![Ribbon](../tv/icons/ribbon/80.png) | Ribbon | `build/ribbon/local.gfn.c9test_1.4.7_arm.ipk` |
 
 ### Update or switch icons
 
 Close any running game. To change the icon, reconnect, choose a design and select **Install and open**. The Mac remembers the last successful selection. To update the player, [build the latest source](build-tv.md#build) and repeat the installation. Automatic player updates are disabled.
 
-Version 1.4.7 uses the same ID as 1.4.4 through 1.4.6. It updates in place. All six icon choices contain the same 1.4.7 player.
+Version 1.4.7 uses the same ID as 1.4.4 through 1.4.6. It updates in place. All seven icon choices contain the same 1.4.7 player.
 
 The original **GFN webOS (dev)** app has its own ID and data. If detected, the installer offers to remove only `io.github.gfnwebos` version 0.2.0 after the TV accepts the new app’s launch request. Sign out of the old account first. Uninstalling an app can leave data outside its installation directory.
 
