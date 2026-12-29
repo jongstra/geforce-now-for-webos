@@ -15,7 +15,7 @@ Use this route on **Windows, Linux or Mac**. You only need the computer for setu
 ## Troubleshooting
 
 - **Check the network.** Use the same trusted home network. Guest Wi-Fi can prevent devices from talking to each other. On the Mac, allow the installer under **System Settings → Privacy & Security → Local Network**.
-- **If Connect fails before the passphrase check**, keep the passphrase as it is. Check the IP and switch Key Server off and on. Leave Dev Mode Status on.
+- **If Connect fails before the passphrase check**, keep the passphrase as it is. Check the IP and switch Key Server off and on. Leave Dev Mode Status on. If macOS specifically reports blocked access even though GFN Installer is enabled, switch its Local Network entry off and on and retry.
 - **Check the TV.** Open [Developer Mode](https://webostv.developer.lge.com/develop/getting-started/developer-mode-app). Leave **Dev Mode Status** on. Turn **Key Server** on for pairing. Enter the TV’s current IPv4 address and six-character passphrase exactly, including capital letters. A saved code can become outdated.
 - **Connect again** if ten minutes have passed since you connected and you are still on the review screen. That timeout only closes the Mac connection. It does not expire the TV’s Developer Mode session.
 - **If the app installs but closes immediately**, check [model exceptions](compatibility.md#check-these-exceptions-first). An installation can succeed even when the TV cannot open the decoder.
@@ -89,7 +89,7 @@ The original **GFN webOS (dev)** app has its own ID and data. If detected, the i
 ## What gets saved
 
 - **TV address.** After a successful connection the Mac remembers the IP in preferences. If you saved your TV in an older installer, click **Use saved TV** once with both fields empty.
-- **Passphrase.** **Save passphrase in Keychain** is on by default. Click **Connect** to use the saved passphrase for that address or the eye to check it. It hides again after 15 seconds or when you switch apps. Uncheck the box to keep only the IP. **Forget TV** clears both. Neither action stops weekly renewal.
+- **Passphrase.** **Save passphrase in Keychain** is on by default. Click **Connect** to try the saved passphrase silently. If macOS needs approval, enter the TV code and select **Connect once** to keep the saved copy unchanged, or choose **Unlock saved TV** to let macOS ask. Use **Connect and save** to replace a saved code. The eye shows the code for 15 seconds or until you switch apps. Uncheck the box to keep only the IP. **Forget TV** clears both. Neither action stops weekly renewal.
 - **Renewal.** The helper stores a separate LG session token in the login Keychain. Its files are in `~/Library/Application Support/GFNWebOSCompanion/` and `~/Library/LaunchAgents/local.gfnweboscompanion.renewal.plist`.
 - **Sign-in.** Verify the NVIDIA sign-in page on your phone. The TV stores game-service sign-in data. Sign out before giving the TV away. The installer removes temporary connection files after setup, on timeout or on exit.
 

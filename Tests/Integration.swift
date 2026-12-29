@@ -183,6 +183,26 @@ private func scheduler(_ root: URL, _ received: String) throws {
     pairing.start()
     try require(pairing.ip.isEmpty && pairing.lastAddress.isEmpty && !pairing.hasPairing &&
                 pairing.code.isEmpty && !pairing.canConnect, "Forget TV left saved details")
+    let protected = Wizard(testRoot:root)
+    try protected.rememberConnectedTV(first)
+    protected.windowClosed()
+    protected.requirePairingApproval()
+    protected.start()
+    try require(protected.canConnect && protected.pairingAccesses == [0,1], "Startup touched the saved passphrase")
+    protected.loadPairing(allowPrompt:false)
+    try require(protected.locked && !protected.canConnect && protected.code.isEmpty &&
+                protected.problem.isEmpty && protected.pairingAccesses == [1,1], "Silent fallback did not stop on denial")
+    protected.togglePassphrase()
+    try require(protected.passphraseVisible && protected.code.isEmpty && protected.pairingAccesses == [1,1],
+                "Eye tried to unlock a protected item")
+    protected.code = "New123"
+    try require(protected.manualOverride && protected.canConnect, "No one-time option")
+    try protected.rememberConnectedTV(TVPairing(address:first.address, passphrase:protected.code), once:true)
+    try require(protected.pairingAccesses == [1,1], "One-time connection touched Keychain")
+    protected.reset()
+    protected.loadPairing()
+    try require(!protected.locked && protected.code == first.passphrase &&
+                protected.pairingAccesses == [2,1], "Explicit unlock did not restore the original passphrase")
     let bad = try TVSession(resources)
     defer { bad.clear() }
     try bad.prepare()
