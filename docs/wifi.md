@@ -1,6 +1,6 @@
 # Picture settings and Wi-Fi troubleshooting
 
-Start with **Balanced**. Open **Settings → Picture → C9 preset** in GFN. Changes take effect when you start a new game session. Press **Red** on the LG remote during a game to show or hide stats. The **Stream** line shows the resolution you actually received.
+Start with **Balanced**. Open **Settings → Picture → C9 preset** in GFN. Changes take effect when you start a new game session. Press **Red** on the LG remote during a game to show or hide stats. The **Stream** line gives the session profile. It can show the requested settings when the server omits details.
 
 ## Pick a preset
 
@@ -12,8 +12,19 @@ The membership, game, server and TV can limit the stream. Each bitrate is a ceil
 | Balanced | 1080p60 H.265 | 30 Mbps | First run |
 | Motion | 1080p120 H.265 | 40 Mbps | Compare responsiveness if eligible |
 | Detail | 1440p60 H.265 | 40 Mbps | Sharper picture |
-| Ultra | 4K60 H.265 | 50 Mbps | Highest resolution, potentially higher latency |
+| Ultra | 4K60 H.265 | 50 Mbps | Sharp picture at 60 fps |
+| Ultra+ | 4K120 H.265 | 50 Mbps | 4K at a higher frame rate in player 1.4.10 |
 | Direct | 1080p60 H.264 | 30 Mbps | Request the NDL decoder, with Starfish fallback if it cannot open |
+
+## Check 4K120
+
+1. End the current session. In **Settings → Picture → C9 preset**, move right from **Ultra** to **Ultra+**. This saves the new profile. It uses the same 50 Mbps maximum as Ultra, with HDR off.
+2. Start a fresh session with a game that can exceed 60 fps. Set the in-game frame cap to 120 or higher. Move the camera during gameplay and press **Red** on the LG remote.
+3. Look for **3840 × 2160** and watch **Frames arriving**, **Frames the TV shows** and **Late frames** for 30 seconds. Both counters near 120 with few late frames indicate the video pipeline is keeping up. They cannot independently measure the physical panel or the game engine.
+
+If Ultra+ is missing, check your membership in **Settings → My account**. The player looks for a C9 or a decoder advertising 4K120 HEVC, a 50 Mbps bitrate option and a plan that allows this resolution and rate when reported. If only 60 frames arrive, check the game and session before changing Wi-Fi. If 120 arrive but fewer are shown, try **Motion** at 1080p120 to compare decoder load.
+
+If the TV rejects the 4K120 decoder at startup and GFN reports a switch to 4K60, launch the game again. For stutters or a softer picture, select **Ultra** manually and start a new session.
 
 ## If the picture or sound stutters
 

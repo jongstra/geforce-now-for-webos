@@ -29,20 +29,20 @@ Keep Node.js installed for future TV connections. The Mac app is signed locally.
 
 ## Packages
 
-The default package is `build/local.gfn.c9test_1.4.9_arm.ipk` (Eclipse).
+The default package is `build/local.gfn.c9test_1.4.10_arm.ipk` (Eclipse).
 The [other six icons](setup.md#pick-a-home-icon) have separate packages in
 subdirectories of `build/`. Keep all seven in place to build the Mac installer.
 The packaging step adds the artwork and updates the metadata around the same
-1.4.9 player. All seven packages share the C9 app ID, so the upstream client can
+1.4.10 player. All seven packages share the C9 app ID, so the upstream client can
 stay installed alongside it. You can build without a TV or account credentials.
 
-The TV build also writes `build/GFNwebOS-1.4.9-source.tar.gz` with the patched player source. Keep it with the installer for the same release.
+The TV build also writes `build/GFNwebOS-1.4.10-source.tar.gz` with the patched player source. Keep it with the installer for the same release.
 
 ## Test the build
 
 Run `python3 Tests/check-icons.py` to verify the launcher images, metadata,
 file permissions, license files and matching executables across all seven packages.
-If you have the original 1.4.9 IPK before the icon step from the same build, you can pass its path as
+If you have the original 1.4.10 IPK before the icon step from the same build, you can pass its path as
 an argument to compare the player binaries against it.
 
 Run `./Tests/test.sh` after building the installer. The tests use loopback ports 9991 and 9922 and simulate the TV, credentials, Keychain and launch services. They do not measure gaming performance.
@@ -102,7 +102,7 @@ This project applies [a source patch](../tv/c9.patch) to [Maurxp/GFNwebOS v1.4.3
 - [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW), via [the webOS port](https://github.com/duffpl/OpenNOW), handles sign-in, library, queue, sessions and streaming.
 - The Mac installer uses [LG’s webOS CLI](../scripts/tools/NOTICE.md). Its optional backup follows [webOS Dev Manager’s renewal approach](https://github.com/webosbrew/dev-manager-desktop/blob/v1.99.22/src/app/info/renew-script/renew-script.sh.ts).
 
-The versions 1.4.4 through 1.4.9 identify this project’s builds. Version 1.4.7 added opt-in TV renewal. Version 1.4.8 added silent renewal on every full start and a weekly limit on opening Developer Mode. Version 1.4.9 updates the app names and preserves the existing app ID, renewal logic and streaming code.
+The versions 1.4.4 through 1.4.10 identify this project’s builds. Version 1.4.7 added opt-in TV renewal. Version 1.4.8 added silent renewal on every full start and a weekly limit on opening Developer Mode. Version 1.4.9 updated the app names. Version 1.4.10 adds the saved Ultra+ preset, aligns decoder pacing with the server rate and combines H.264 and HEVC keyframe detection and delimiter removal into a single pass.
 
 - The upstream player already uses hardware decoding, even video timestamps, prompt controller input, and attempts to pause Wi-Fi Direct discovery and switch to Game mode. It tries to restore those settings on normal exit. Firmware support varies. If interrupted, check the TV's picture mode and Screen Share settings.
 - This build reports discovery status, receive gaps, queue delays and audio underruns. It measures Starfish presentation at callback time, so callback processing delays no longer inflate that estimate.

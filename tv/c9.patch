@@ -12,7 +12,7 @@ index 188a85d..afad6ed 100644
          }
      }
 diff --git a/crates/gfn-app/src/main.rs b/crates/gfn-app/src/main.rs
-index 3547a45..a66230d 100644
+index 3547a45..3f616c3 100644
 --- a/crates/gfn-app/src/main.rs
 +++ b/crates/gfn-app/src/main.rs
 @@ -29,6 +29,7 @@ mod install;
@@ -40,7 +40,39 @@ index 3547a45..a66230d 100644
      })
  }
  
-@@ -292,7 +294,7 @@ fn run(args: &[String]) -> Result<(), String> {
+@@ -238,9 +240,20 @@ fn main() {
+ /// number to the video pipeline, and to `file` for the next runs. Without it the pipeline goes by
+ /// the video plane it finds.
+ fn tell_the_webos_version(file: &std::path::Path) {
+-    let keys = serde_json::json!({"keys": ["sdkVersion"]});
++    let keys = serde_json::json!({"keys": ["sdkVersion", "modelName"]});
+     match gfn_luna::request("luna://com.webos.service.tv.systemproperty/getSystemInfo", &keys, std::time::Duration::from_secs(5)) {
+         Ok(info) => {
++            // Cache only the capability for the next launch, not the model.
++            if let Some(model) = info["modelName"].as_str().filter(|s| !s.trim().is_empty()) {
++                let c9 = settings::is_c9(model);
++                settings::set_c9_hevc_hfr(c9);
++                let marker = file.with_file_name("c9-hevc-hfr");
++                if c9 && !marker.exists() {
++                    let _ = std::fs::write(&marker, b"1");
++                } else if !c9 && marker.exists() {
++                    let _ = std::fs::remove_file(&marker);
++                }
++            }
+             let version = info["sdkVersion"].as_str().unwrap_or_default();
+             match webos_major(version) {
+                 Some(major) => {
+@@ -275,6 +288,9 @@ fn run(args: &[String]) -> Result<(), String> {
+     gfn_sink::set_reports_shown(reports_shown.exists());
+     // The webOS an earlier run found: the settings are read before the TV says it.
+     let webos_file = config.data_dir.join("webos-major");
++    if TV {
++        settings::set_c9_hevc_hfr(config.data_dir.join("c9-hevc-hfr").exists());
++    }
+     if let Some(major) = std::fs::read_to_string(&webos_file).ok().and_then(|text| text.trim().parse().ok()) {
+         gfn_sink::set_fast_1440p(settings::plays_1440p_as_4k(major));
+     }
+@@ -292,7 +308,7 @@ fn run(args: &[String]) -> Result<(), String> {
      if TV {
          println!("decodes AV1: {}", settings::tv_decodes_av1());
          // Before SDL, which crashes on these TVs without the device.
@@ -49,7 +81,7 @@ index 3547a45..a66230d 100644
      }
      let settings_path = settings::StreamSettings::path(&config.data_dir);
      let stream_settings = stream_settings(args, &settings_path)?;
-@@ -319,10 +321,9 @@ fn run(args: &[String]) -> Result<(), String> {
+@@ -319,10 +335,9 @@ fn run(args: &[String]) -> Result<(), String> {
      let mut controllers: Vec<GameController> = Vec::new();
      // The TV's SDL does not see Bluetooth controllers; there they are read from evdev instead,
      // and SDL's controller events are ignored so a pad it does see is not counted twice.
@@ -63,7 +95,7 @@ index 3547a45..a66230d 100644
      let mut cursors = SystemCursors::new(&sdl);
      let mut pointer = Pointer::Free;
  
-@@ -344,7 +345,7 @@ fn run(args: &[String]) -> Result<(), String> {
+@@ -344,7 +359,7 @@ fn run(args: &[String]) -> Result<(), String> {
      match preview {
          None => {
              account::start(config, art_rx, art_tx.clone(), updates_tx.clone(), Arc::clone(&quit));
@@ -72,7 +104,7 @@ index 3547a45..a66230d 100644
          }
          Some(_) => art::spawn_files(art_rx, updates_tx.clone()),
      }
-@@ -357,6 +358,7 @@ fn run(args: &[String]) -> Result<(), String> {
+@@ -357,6 +372,7 @@ fn run(args: &[String]) -> Result<(), String> {
          bluetooth,
          (stream_settings, settings_path),
      );
@@ -443,19 +475,48 @@ index 0000000..16e3cc1
 +    }
 +}
 diff --git a/crates/gfn-app/src/settings.rs b/crates/gfn-app/src/settings.rs
-index a27b934..a237688 100644
+index a27b934..4266404 100644
 --- a/crates/gfn-app/src/settings.rs
 +++ b/crates/gfn-app/src/settings.rs
-@@ -31,7 +31,7 @@ pub const PLAYERS: [(&str, &str); 2] = [("starfish", "Starfish"), ("ndl", "NDL (
+@@ -5,6 +5,7 @@
+ use std::collections::BTreeMap;
+ use std::path::{Path, PathBuf};
+ use std::sync::OnceLock;
++use std::sync::atomic::{AtomicBool, Ordering};
+ 
+ use serde_json::{Value, json};
+ 
+@@ -30,8 +31,28 @@ pub const PLAYERS: [(&str, &str); 2] = [("starfish", "Starfish"), ("ndl", "NDL (
+ /// The TV's own list of what its decoder takes; the app sandbox shows it on webOS 4.
  const DECODER_CONFIG: &str = "/etc/umediaserver/device_codec_capability_config.json";
  
++// LG lists a 4K120 HEVC decoder for the C9. Its webOS 4.x media profile can
++// still advertise 60. Do not extend this exception to unrelated 60 Hz models.
++static C9_HEVC_HFR: AtomicBool = AtomicBool::new(!TV);
++
++pub fn is_c9(model: &str) -> bool {
++    let model = model.trim().to_ascii_uppercase();
++    ["OLED55C9", "OLED65C9", "OLED77C9"].iter().any(|prefix| model.starts_with(prefix))
++}
++
++pub fn set_c9_hevc_hfr(c9: bool) {
++    C9_HEVC_HFR.store(c9, Ordering::Relaxed);
++}
++
++fn supports_uhd120(c9: bool, limit: Option<DecoderLimit>) -> bool {
++    match limit {
++        None => c9,
++        Some(l) => l.width >= 3840 && l.height >= 2160 && (l.fps >= 120 || (c9 && l.fps >= 60)),
++    }
++}
++
  /// False only when the TV lists its video codecs and AV1 is not among them.
 -pub fn tv_decodes_av1() -> bool {
 +pub fn tv_decodes_av1() -> bool { if TV { return false; }
      static AV1: OnceLock<bool> = OnceLock::new();
      *AV1.get_or_init(|| !TV || std::fs::read_to_string(DECODER_CONFIG).map_or(true, |config| lists_av1(&config)))
  }
-@@ -173,7 +173,7 @@ impl Default for StreamSettings {
+@@ -173,7 +194,7 @@ impl Default for StreamSettings {
          // Mbps over 5 GHz Wi-Fi); at the core's 75 Mbps default a hiccup overflows it. The server
          // streams below this when the network or the game asks for less, and fit_to_decoder lowers
          // it where the decoder takes less.
@@ -464,31 +525,87 @@ index a27b934..a237688 100644
          // Only the OpenH264 fallback (non-macOS simulator) is limited to H.264.
          let codec = if cfg!(all(feature = "sim", not(target_os = "macos"))) { "h264" } else { "h265" };
          Self {
-@@ -250,7 +250,8 @@ impl StreamSettings {
+@@ -249,8 +270,19 @@ impl StreamSettings {
+     /// The [`FRAME_RATES`] this TV's decoder takes with the chosen codec and resolution, up to what
      /// the account's membership includes there.
      pub fn frame_rates(&self) -> Vec<u32> {
-         let rates = frame_rates_in(decoder_config(), &self.codec, &self.resolution, gfn_sink::fast_1440p());
+-        let rates = frame_rates_in(decoder_config(), &self.codec, &self.resolution, gfn_sink::fast_1440p());
 -        let most = plan_fps(&self.plan, &self.resolution).unwrap_or(0);
++        let config = decoder_config();
++        let mut rates = frame_rates_in(config, &self.codec, &self.resolution, gfn_sink::fast_1440p());
 +        let mut most = plan_fps(&self.plan, &self.resolution).unwrap_or(0);
-+        if TV && matches!(self.resolution.as_str(), "2560x1440" | "3840x2160") { most = most.min(60); }
++        if self.resolution == "3840x2160" {
++            let hevc = self.codec == "h265" && self.player == "starfish" && !self.hdr;
++            if hevc && supports_uhd120(C9_HEVC_HFR.load(Ordering::Relaxed), config.and_then(|c| decoder_limit(c, "h265"))) {
++                if !rates.contains(&120) { rates.push(120); }
++            } else {
++                most = most.min(60);
++            }
++        } else if TV && self.resolution == "2560x1440" {
++            most = most.min(60);
++        }
          let included: Vec<u32> = rates.iter().copied().filter(|&fps| fps <= most).collect();
          if included.is_empty() { rates[..1].to_vec() } else { included }
      }
+@@ -278,6 +310,14 @@ impl StreamSettings {
+         self.max_bitrate_mbps = lower(self.bitrates(), self.max_bitrate_mbps);
+     }
+ 
++    pub fn restore_uhd60(&mut self, decoder_refused: bool) -> bool {
++        if decoder_refused && self.resolution == "3840x2160" && self.fps == 120 {
++            self.fps = 60;
++            return true;
++        }
++        false
++    }
++
+     /// The address of the region chosen for this provider: empty for automatic.
+     pub fn region(&self, provider: &str) -> &str {
+         self.regions.get(provider).map_or("", String::as_str)
+@@ -398,6 +438,27 @@ mod tests {
+         {"name": "H.265", "maxWidth": 4096, "maxHeight": 2160, "maxFrameRate": 60, "maxBitRate": 50},
+         {"name": "HEVC", "maxWidth": 4096, "maxHeight": 2160, "maxFrameRate": 60, "maxBitRate": 50}]}"#;
+ 
++    #[test]
++    fn uhd120_matches_only_c9_or_capable_hevc_hardware() {
++        for model in ["OLED55C9PLA", "OLED65C9PUA", " oled77c9 "] {
++            assert!(is_c9(model));
++        }
++        for model in ["", "OLED55C8PLA", "65UM7400PDA", "OLED55CX", "C9"] {
++            assert!(!is_c9(model));
++        }
++        let limit = DecoderLimit { width: 3840, height: 2160, fps: 60, bitrate: Some(50) };
++        assert!(supports_uhd120(true, Some(limit)));
++        assert!(!supports_uhd120(false, Some(limit)));
++        assert!(supports_uhd120(false, Some(DecoderLimit { fps: 120, ..limit })));
++        assert!(!supports_uhd120(true, Some(DecoderLimit { width: 1920, ..limit })));
++        assert!(!supports_uhd120(false, None));
++        assert!(supports_uhd120(true, None));
++        let mut s = StreamSettings { resolution: "3840x2160".into(), codec: "h265".into(),
++            fps: 120, hdr: true, ..StreamSettings::default() };
++        s.fit_to_decoder();
++        assert_eq!(s.fps, 60);
++    }
++
+     #[test]
+     fn frame_rates_follow_what_the_decoder_took_on_a_um7400() {
+         let config: Value = serde_json::from_str(UM7400).unwrap();
 diff --git a/crates/gfn-app/src/ui/c9.rs b/crates/gfn-app/src/ui/c9.rs
 new file mode 100644
-index 0000000..7ca4286
+index 0000000..c5045d9
 --- /dev/null
 +++ b/crates/gfn-app/src/ui/c9.rs
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,116 @@
 +//! Single-action picture presets. The individual controls remain the source of truth.
 +use crate::settings::StreamSettings;
 +use crate::lang::tr;
 +
-+const CHOICES: [(&str, &str, u32, u32, bool); 6] = [
++const CHOICES: [(&str, &str, u32, u32, bool); 7] = [
 +    ("Light · 1080p60", "1920x1080", 60, 20, false),
 +    ("Balanced · 1080p60", "1920x1080", 60, 30, false),
 +    ("Detail · 1440p60", "2560x1440", 60, 40, false),
 +    ("Ultra · 4K60", "3840x2160", 60, 50, false),
++    ("Ultra+ · 4K120", "3840x2160", 120, 50, false),
 +    ("Motion · 1080p120", "1920x1080", 120, 40, false),
 +    ("Direct · 1080p60", "1920x1080", 60, 30, true),
 +];
@@ -554,6 +671,40 @@ index 0000000..7ca4286
 +    }
 +
 +    #[test]
++    fn ultra_plus_is_saved_and_steps_back_to_ultra() {
++        let s = StreamSettings { hdr: true, vibration: false, ..Default::default() };
++        let mut s = choices(&s).into_iter().find(|(title, _)| *title == "Ultra · 4K60").unwrap().1;
++        apply(&mut s, true, false);
++        assert_eq!(title(&s), "Ultra+ · 4K120");
++        assert_eq!((s.resolution.as_str(), s.fps, s.max_bitrate_mbps), ("3840x2160", 120, 50));
++        assert_eq!((s.player.as_str(), s.codec.as_str(), s.hdr, s.vibration), ("starfish", "h265", false, false));
++        assert!(s.core_settings().contains(&("fps", serde_json::json!(120))));
++        let path = std::env::temp_dir().join(format!("gfn-ultra-plus-{}.json", std::process::id()));
++        s.save(&path).unwrap();
++        let mut recovered = StreamSettings::load(&path);
++        std::fs::remove_file(path).unwrap();
++        assert_eq!(s, recovered);
++        assert!(!recovered.restore_uhd60(false));
++        assert_eq!(s, recovered);
++        assert!(recovered.restore_uhd60(true));
++        assert_eq!(title(&recovered), "Ultra · 4K60");
++        assert!(!recovered.restore_uhd60(true));
++        apply(&mut s, false, false);
++        assert_eq!(s, recovered);
++    }
++
++    #[test]
++    fn ultra_plus_needs_the_plan_to_allow_120_at_4k() {
++        let mut s = StreamSettings::default();
++        s.plan = vec![PlanSize { width: 3840, height: 2160, fps: 60 },
++                      PlanSize { width: 1920, height: 1080, fps: 120 }];
++        assert!(!choices(&s).iter().any(|(name, _)| name.starts_with("Ultra+")));
++        assert!(choices(&s).iter().any(|(name, _)| name.starts_with("Motion")));
++        s.plan[0].fps = 120;
++        assert!(choices(&s).iter().any(|(name, _)| name.starts_with("Ultra+")));
++    }
++
++    #[test]
 +    fn motion_and_ultra_keep_different_frame_budgets() {
 +        let list = choices(&StreamSettings::default());
 +        assert!(list.iter().any(|(_,v)| v.resolution=="3840x2160" && v.fps==60 && v.codec=="h265"));
@@ -562,7 +713,7 @@ index 0000000..7ca4286
 +    }
 +}
 diff --git a/crates/gfn-app/src/ui/mod.rs b/crates/gfn-app/src/ui/mod.rs
-index 6cf9bc6..d9d9fac 100644
+index 6cf9bc6..fbef1a9 100644
 --- a/crates/gfn-app/src/ui/mod.rs
 +++ b/crates/gfn-app/src/ui/mod.rs
 @@ -25,6 +25,7 @@ use crate::session::{self, Profile, Stats, Takeover};
@@ -638,7 +789,30 @@ index 6cf9bc6..d9d9fac 100644
          }
      }
  
-@@ -1521,14 +1535,14 @@ impl App {
+@@ -756,6 +770,22 @@ impl App {
+                     return;
+                 }
+                 self.screen = Screen::Library;
++                let refused = gfn_sink::take_uhd120_refusal();
++                if let Some(message) = &error
++                    && self.stream_settings.restore_uhd60(refused)
++                {
++                    eprintln!("4K120 decoder startup: {message}");
++                    if let Err(error) = self.stream_settings.save(&self.account_settings_path()) {
++                        eprintln!("saving settings: {error}");
++                    }
++                    self.menu = Some(Menu::new(
++                        tr!("4K120 unavailable", "4K120 no disponible"),
++                        tr!("The TV couldn't start 4K120. Open the game again at 4K60.",
++                            "La TV no pudo iniciar 4K120. Abre el juego de nuevo a 4K60."),
++                        vec![("OK".into(), Action::CloseMenu)], Action::CloseMenu,
++                    ));
++                    return;
++                }
+                 let error = error.map(|message| self.slow_down_if_refused().unwrap_or(message));
+                 self.menu = error.map(|message| {
+                     Menu::problem(tr!("The session ended", "La sesión terminó"), &message, vec![("OK".into(), Action::CloseMenu)], Action::CloseMenu)
+@@ -1521,14 +1551,14 @@ impl App {
      fn draw_stats(&mut self, window: &mut Window) {
          let rows = stats_rows(self.profile.as_ref(), self.stats.as_ref());
          // Below the start hint, which is centred along the top.
@@ -656,7 +830,7 @@ index 6cf9bc6..d9d9fac 100644
              p.text(window, &value, x + w - 24.0, row_y, size, if *warn { WARN } else { TEXT }, true, Align::Right);
          }
      }
-@@ -1830,6 +1844,8 @@ impl App {
+@@ -1830,6 +1860,8 @@ impl App {
  
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
  enum SettingRow {
@@ -665,7 +839,7 @@ index 6cf9bc6..d9d9fac 100644
      Language,
      Resolution,
      FrameRate,
-@@ -1854,9 +1870,11 @@ impl SettingRow {
+@@ -1854,9 +1886,11 @@ impl SettingRow {
  
      fn label(self) -> &'static str {
          match self {
@@ -677,18 +851,18 @@ index 6cf9bc6..d9d9fac 100644
              Self::Resolution => tr!("Resolution", "Resolución"),
              Self::FrameRate => tr!("Frame rate", "Cuadros por segundo"),
              Self::Bitrate => tr!("Maximum bitrate", "Bitrate máximo"),
-@@ -1874,8 +1892,10 @@ impl SettingRow {
+@@ -1874,8 +1908,10 @@ impl SettingRow {
  
      fn help(self) -> &'static str {
          match self {
 +            Self::Renewal => tr!("Renew silently when enabled and on every full start. If LG must open Developer Mode, it opens at most once a week. Check its timer and return with Home.", "Renueva en segundo plano al activar y al iniciar la app. Si hace falta abrir el modo desarrollador de LG, se abre como máximo una vez por semana. Revisa el tiempo y vuelve con Inicio."),
              Self::Diagnostics => tr!("Makes a report of the app's last runs, your TV and your settings, to send to the developer if something goes wrong. Your phone downloads it with a QR code.", "Crea un informe de las últimas ejecuciones de la app, tu TV y tus ajustes, para enviarlo al desarrollador si algo falla. Tu celular lo descarga con un código QR."),
              Self::Language => tr!("Language of the app and your games.", "Idioma de la app y de tus juegos."),
-+            Self::Preset => tr!("Start with Balanced. Try Detail or Ultra for sharper video, Motion for faster play, or Direct for the alternate decoder. Presets start with HDR off.", "Empieza con Balanced. Detail y Ultra mejoran la nitidez, Motion prioriza la fluidez y Direct usa otro decodificador. Los perfiles desactivan HDR."),
++            Self::Preset => tr!("Ultra streams 4K at 60 fps. Ultra+ requests 4K at 120 fps. For 1080p at 120 fps, choose Motion. Start a new game session after switching.", "Ultra ofrece 4K a 60 fps. Ultra+ pide 4K a 120 fps. Para 1080p a 120 fps, elige Motion. Inicia otra sesión después del cambio."),
              Self::Resolution => tr!("The picture size the server streams. 1440p and 4K need a membership that includes them; otherwise the server picks the closest size it allows. 4K also needs H.265 or AV1.", "El tamaño de imagen que envía el servidor. 1440p y 4K requieren una membresía que los incluya; si no, el servidor usa el más cercano que permita. 4K necesita además H.265 o AV1."),
              Self::FrameRate => tr!("Frames per second. 120 fps shows the picture sooner, even on a 60 Hz TV. Only what your TV can play at this resolution is offered; the membership and the game can lower it.", "La fluidez de la imagen. 120 fps muestra la imagen antes, incluso en una TV de 60 Hz. Solo se ofrece lo que tu TV puede reproducir en esta resolución; la membresía y el juego pueden bajarlo."),
              Self::Bitrate => tr!("The most data the stream may use. Higher is sharper but needs a steadier network; on weak Wi-Fi, 20 Mbps or less avoids stutter.", "El máximo de datos que puede usar la transmisión. Más alto se ve más nítido, pero necesita una red más estable; con Wi-Fi débil, 20 Mbps o menos evita tirones."),
-@@ -1915,9 +1935,9 @@ impl SettingsTab {
+@@ -1915,9 +1951,9 @@ impl SettingsTab {
  
      fn rows(self) -> &'static [SettingRow] {
          match self {
@@ -700,7 +874,7 @@ index 6cf9bc6..d9d9fac 100644
              Self::Account => &[],
          }
      }
-@@ -1927,9 +1947,9 @@ const TABS_Y: f32 = 178.0;
+@@ -1927,9 +1963,9 @@ const TABS_Y: f32 = 178.0;
  const TAB_W: f32 = 300.0;
  const TAB_H: f32 = 70.0;
  /// Room for the help below even the longest section.
@@ -713,7 +887,7 @@ index 6cf9bc6..d9d9fac 100644
  const SETTINGS_W: f32 = CANVAS_W - 2.0 * MARGIN;
  /// From the centre of a value to its arrows; region names need the room.
  const SETTINGS_ARROW: f32 = 230.0;
-@@ -2087,6 +2107,7 @@ impl App {
+@@ -2087,6 +2123,7 @@ impl App {
      fn setting_value(&self, row: SettingRow) -> String {
          let s = &self.stream_settings;
          match row {
@@ -721,7 +895,7 @@ index 6cf9bc6..d9d9fac 100644
              SettingRow::Diagnostics => tr!("Create a report", "Crear un informe").to_owned(),
              SettingRow::VibrationTest => tr!("Vibrate now", "Vibrar ahora").to_owned(),
              SettingRow::Language => s.language.name().to_owned(),
-@@ -2094,6 +2115,7 @@ impl App {
+@@ -2094,6 +2131,7 @@ impl App {
                  let (_, english, spanish) = hints::CHOICES.iter().find(|(value, ..)| *value == s.buttons).unwrap_or(&hints::CHOICES[0]);
                  tr!(*english, *spanish).to_owned()
              }
@@ -729,7 +903,7 @@ index 6cf9bc6..d9d9fac 100644
              SettingRow::Resolution => settings::RESOLUTIONS
                  .iter()
                  .find(|(value, _)| *value == s.resolution)
-@@ -2131,11 +2153,13 @@ impl App {
+@@ -2131,11 +2169,13 @@ impl App {
          let before = self.stream_settings.clone();
          let s = &mut self.stream_settings;
          match row {
@@ -743,7 +917,7 @@ index 6cf9bc6..d9d9fac 100644
              SettingRow::Resolution => {
                  let values = s.resolutions();
                  s.resolution = next(&values, s.resolution.as_str(), forward, wrap).to_owned();
-@@ -2188,7 +2212,7 @@ impl App {
+@@ -2188,7 +2228,7 @@ impl App {
          // only the row changed here is saved as shown.
          let mut saved = self.stream_settings.clone();
          let chosen = self.load_settings();
@@ -752,7 +926,7 @@ index 6cf9bc6..d9d9fac 100644
              saved.resolution = chosen.resolution;
              saved.fps = chosen.fps;
          }
-@@ -2349,16 +2373,19 @@ impl App {
+@@ -2349,16 +2389,19 @@ impl App {
              below = rect.y + rect.h;
          }
  
@@ -774,7 +948,7 @@ index 6cf9bc6..d9d9fac 100644
                  let mut note = tr!("Changes apply to the next game you start.", "Los cambios se aplican al próximo juego que inicies.").to_owned();
                  if row == SettingRow::Region && let Some(lowest) = &lowest_ping_note {
                      note = format!("{lowest} {note}");
-@@ -2522,11 +2549,22 @@ fn stats_rows(profile: Option<&Profile>, stats: Option<&Stats>) -> Vec<(&'static
+@@ -2522,11 +2565,22 @@ fn stats_rows(profile: Option<&Profile>, stats: Option<&Stats>) -> Vec<(&'static
          let lag = stats.display_lag_ms.map(|ms| ms as f64);
          rows.push((tr!("Display lag", "Retraso de pantalla"), number(lag, 0, "ms"), lag.is_some_and(|ms| ms > 100.0)));
      }
@@ -1231,7 +1405,7 @@ index d3fa800..3f4ba67 100644
 +    }
 +}
 diff --git a/crates/gfn-sink/src/lib.rs b/crates/gfn-sink/src/lib.rs
-index 9ffcefa..947f812 100644
+index 9ffcefa..7c0961f 100644
 --- a/crates/gfn-sink/src/lib.rs
 +++ b/crates/gfn-sink/src/lib.rs
 @@ -32,7 +32,7 @@ use opennow_streamer_platform_webos::{
@@ -1243,8 +1417,23 @@ index 9ffcefa..947f812 100644
  pub use opennow_streamer_platform_webos::{MediaRuntime, MediaStreamConfig, MediaVideoCodec, create_runtime};
  
  /// Milliseconds from handing a frame to the decoder to seeing it on screen, averaged over the last
+@@ -121,6 +121,14 @@ static REPORTS_SHOWN: AtomicBool = AtomicBool::new(false);
+ /// more pixels a second. Declared as what it is, 1440p at 120 fps is refused ("Resource Allocation
+ /// Error"); declared as 4K at 60 it plays on webOS 26 (75NU855BPSA).
+ static FAST_1440P: AtomicBool = AtomicBool::new(false);
++// A real UHD120 pipeline failed before its first picture. Consume the signal
++// when that session ends, so a later network error cannot change the preset.
++static UHD120_REFUSED: AtomicBool = AtomicBool::new(false);
++
++pub fn take_uhd120_refusal() -> bool {
++    UHD120_REFUSED.swap(false, Ordering::Relaxed)
++}
++
+ /// A stream declared like that never showed a picture.
+ static FAST_1440P_REFUSED: AtomicBool = AtomicBool::new(false);
+ 
 diff --git a/crates/gfn-sink/src/starfish.rs b/crates/gfn-sink/src/starfish.rs
-index 580c7a4..a98503e 100644
+index 580c7a4..237766a 100644
 --- a/crates/gfn-sink/src/starfish.rs
 +++ b/crates/gfn-sink/src/starfish.rs
 @@ -1,12 +1,10 @@
@@ -1260,7 +1449,7 @@ index 580c7a4..a98503e 100644
  use gfn_starfish::pacing::Pacer;
  use gfn_starfish::{hdr_changed, needs_envelope};
  use gfn_starfish::{Event, FeedResult, LoadPayload, OpenConfig, Rect, StarfishVideo, VideoCodec};
-@@ -15,24 +13,8 @@ use opennow_streamer_platform_webos::{EncodedFrame, MediaStreamConfig, MediaVide
+@@ -15,35 +13,18 @@ use opennow_streamer_platform_webos::{EncodedFrame, MediaStreamConfig, MediaVide
  use crate::refresh::Refresh;
  use crate::{Decoded, DecoderFactory, VideoDecoder};
  
@@ -1285,7 +1474,10 @@ index 580c7a4..a98503e 100644
      /// The player can change the size of the picture.
      adaptive: bool,
      /// Declared as another picture than its own ([`crate::declared_picture`]).
-@@ -42,8 +24,6 @@ struct StarfishDecoder {
+     borrowed: bool,
++    uhd120: bool,
+     pacer: Pacer,
+     last_index: Option<u32>,
      /// Frames taken since one was last shown.
      unshown: u32,
      fps: u32,
@@ -1294,7 +1486,7 @@ index 580c7a4..a98503e 100644
      opened: Instant,
      /// Only for H.265: the same pictures in H.264 stay clean.
      refresh: Option<Refresh>,
-@@ -55,8 +35,6 @@ struct StarfishDecoder {
+@@ -55,8 +36,6 @@ struct StarfishDecoder {
      picture: PictureWindow,
      /// Whether the picture is HDR, as the pipeline first told it.
      hdr: Option<i64>,
@@ -1303,7 +1495,17 @@ index 580c7a4..a98503e 100644
  }
  
  /// How long a fresh decoder may take frames without showing one before it is given up on.
-@@ -103,17 +81,6 @@ impl StarfishDecoder {
+@@ -81,6 +60,9 @@ impl StarfishDecoder {
+             if crate::reports_shown() && self.unshown == NEVER_SHOWN_SECONDS * self.fps {
+                 self.report_stopped();
+                 let error = format!("the TV showed no picture in {NEVER_SHOWN_SECONDS} s");
++                if self.uhd120 {
++                    crate::UHD120_REFUSED.store(true, std::sync::atomic::Ordering::Relaxed);
++                }
+                 if self.borrowed {
+                     crate::refuse_fast_1440p(&error);
+                 }
+@@ -103,17 +85,6 @@ impl StarfishDecoder {
      fn report_stopped(&self) {
          let uptime = std::fs::read_to_string("/proc/uptime").unwrap_or_default();
          eprintln!("starfish: no picture shown for {} frames, uptime {}", self.unshown, uptime.trim());
@@ -1321,7 +1523,7 @@ index 580c7a4..a98503e 100644
      }
  }
  
-@@ -150,6 +117,7 @@ struct Stats {
+@@ -150,6 +121,7 @@ struct Stats {
      /// The video sink's own counters (callback types 47 / 46, `streamQualityInfo`).
      sink_displayed: i64,
      sink_dropped: i64,
@@ -1329,7 +1531,7 @@ index 580c7a4..a98503e 100644
      max_feed_us: u128,
      max_gap_us: u128,
      last_feed: Option<Instant>,
-@@ -167,6 +135,7 @@ impl Stats {
+@@ -167,6 +139,7 @@ impl Stats {
              lag_samples: 0,
              sink_displayed: 0,
              sink_dropped: 0,
@@ -1337,7 +1539,7 @@ index 580c7a4..a98503e 100644
              max_feed_us: 0,
              max_gap_us: 0,
              last_feed: None,
-@@ -178,7 +147,7 @@ impl Stats {
+@@ -178,7 +151,7 @@ impl Stats {
              return;
          }
          eprintln!(
@@ -1346,7 +1548,7 @@ index 580c7a4..a98503e 100644
              self.fed,
              presented,
              self.full,
-@@ -187,6 +156,7 @@ impl Stats {
+@@ -187,6 +160,7 @@ impl Stats {
              self.lag_max,
              self.sink_displayed,
              self.sink_dropped,
@@ -1354,7 +1556,7 @@ index 580c7a4..a98503e 100644
              self.max_feed_us,
              self.max_gap_us,
          );
-@@ -210,15 +180,7 @@ impl VideoDecoder for StarfishDecoder {
+@@ -210,15 +184,7 @@ impl VideoDecoder for StarfishDecoder {
          };
          self.last_index = frame.frame_index;
          let pts = self.pacer.stamp(arrival, if skipped < 600 { skipped } else { 0 });
@@ -1371,7 +1573,7 @@ index 580c7a4..a98503e 100644
          // A full source buffer means the decoder is behind; waiting only adds latency.
          let started = Instant::now();
          if let Some(last) = self.stats.last_feed {
-@@ -243,15 +205,15 @@ impl VideoDecoder for StarfishDecoder {
+@@ -243,15 +209,15 @@ impl VideoDecoder for StarfishDecoder {
          let mut restart = false;
          for event in self.video.events().try_iter() {
              match event {
@@ -1390,7 +1592,15 @@ index 580c7a4..a98503e 100644
                      (stats.lag_min, stats.lag_max) = (stats.lag_min.min(lag), stats.lag_max.max(lag));
                      stats.lag_sum += lag;
                      stats.lag_samples += 1;
-@@ -297,14 +259,6 @@ impl VideoDecoder for StarfishDecoder {
+@@ -292,19 +258,14 @@ impl VideoDecoder for StarfishDecoder {
+             crate::set_picture_stats(Some(stats));
+         }
+         if let Some(error) = pipeline_error {
++            if self.uhd120 && self.presented == 0 {
++                crate::UHD120_REFUSED.store(true, std::sync::atomic::Ordering::Relaxed);
++            }
+             if self.borrowed && self.presented == 0 {
+                 crate::refuse_fast_1440p(&error);
              }
              return Err(error);
          }
@@ -1405,21 +1615,32 @@ index 580c7a4..a98503e 100644
          if restart {
              return Ok(Decoded::Restart);
          }
-@@ -342,7 +296,6 @@ pub fn decoder_factory(app_id: String, display: Rect) -> Arc<DecoderFactory> {
+@@ -342,7 +303,7 @@ pub fn decoder_factory(app_id: String, display: Rect) -> Arc<DecoderFactory> {
              eprintln!("starfish: {}x{} at {} fps declared as {width}x{height} at {fps} fps", config.width, config.height, config.fps);
          }
          let borrowed = payload.envelope.is_some();
 -        let payload = tuned(payload);
++        let uhd120 = (config.width, config.height, config.fps) == (3840, 2160, 120);
          let adaptive = payload.adaptive;
          let video = StarfishVideo::open(OpenConfig {
              app_id: app_id.clone(),
-@@ -356,15 +309,12 @@ pub fn decoder_factory(app_id: String, display: Rect) -> Arc<DecoderFactory> {
+@@ -350,21 +311,22 @@ pub fn decoder_factory(app_id: String, display: Rect) -> Arc<DecoderFactory> {
+             display,
+         })
+         .inspect_err(|error| {
++            if uhd120 {
++                crate::UHD120_REFUSED.store(true, std::sync::atomic::Ordering::Relaxed);
++            }
+             if borrowed {
+                 crate::refuse_fast_1440p(error);
+             }
          })?;
          Ok(Box::new(StarfishDecoder {
              video,
 -            codec,
              adaptive,
              borrowed,
++            uhd120,
              pacer: Pacer::new(config.fps),
              last_index: None,
              unshown: 0,
@@ -1429,7 +1650,7 @@ index 580c7a4..a98503e 100644
              opened: Instant::now(),
              refresh: (codec == VideoCodec::H265).then(|| Refresh::new(Instant::now())),
              presented: 0,
-@@ -372,38 +322,6 @@ pub fn decoder_factory(app_id: String, display: Rect) -> Arc<DecoderFactory> {
+@@ -372,38 +334,6 @@ pub fn decoder_factory(app_id: String, display: Rect) -> Arc<DecoderFactory> {
              lag_window: (Instant::now(), 0, 0),
              picture: PictureWindow::new(Instant::now()),
              hdr: None,
@@ -1917,8 +2138,30 @@ index 90bf9dc..db885fb 100644
      #[test]
      fn captures_media_id_and_source_info_verbatim() {
          let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+diff --git a/crates/gfn-starfish/src/payload.rs b/crates/gfn-starfish/src/payload.rs
+index 7eb6360..560f881 100644
+--- a/crates/gfn-starfish/src/payload.rs
++++ b/crates/gfn-starfish/src/payload.rs
+@@ -161,6 +161,17 @@ mod tests {
+         assert_eq!(parsed["args"][0]["option"]["adaptiveStreaming"]["maxFrameRate"], 60);
+     }
+ 
++    #[test]
++    fn uhd120_uses_the_real_hevc_envelope() {
++        let mut payload = LoadPayload::live(VideoCodec::H265, 3840, 2160, 120);
++        payload.adaptive = needs_envelope(payload.width, payload.height, payload.fps);
++        let parsed: serde_json::Value = serde_json::from_str(&payload.to_json("com.x", None)).unwrap();
++        let envelope = &parsed["args"][0]["option"]["adaptiveStreaming"];
++        assert_eq!(envelope["maxWidth"], 3840);
++        assert_eq!(envelope["maxHeight"], 2160);
++        assert_eq!(envelope["maxFrameRate"], 120);
++    }
++
+     #[test]
+     fn only_pictures_larger_or_faster_than_full_hd_at_60_declare_an_envelope() {
+         assert!(!needs_envelope(1920, 1080, 60));
 diff --git a/pkg/appinfo.json b/pkg/appinfo.json
-index c4ea15b..ff4c669 100644
+index c4ea15b..6a3450e 100644
 --- a/pkg/appinfo.json
 +++ b/pkg/appinfo.json
 @@ -1,11 +1,11 @@
@@ -1927,7 +2170,7 @@ index c4ea15b..ff4c669 100644
 -  "version": "1.4.3",
 -  "vendor": "GFNwebOS",
 +  "id": "local.gfn.c9test",
-+  "version": "1.4.9",
++  "version": "1.4.10",
 +  "vendor": "Thomas Jongstra",
    "type": "native",
    "main": "gfn-app",
@@ -1938,8 +2181,69 @@ index c4ea15b..ff4c669 100644
    "icon": "icon.png",
    "largeIcon": "largeIcon.png",
    "extraLargeIcon": "largeIcon.png",
+diff --git a/vendor/OpenNOW/native/opennow-core/src/cloudmatch.rs b/vendor/OpenNOW/native/opennow-core/src/cloudmatch.rs
+index bf2f227..21af3b4 100644
+--- a/vendor/OpenNOW/native/opennow-core/src/cloudmatch.rs
++++ b/vendor/OpenNOW/native/opennow-core/src/cloudmatch.rs
+@@ -1628,6 +1628,14 @@ fn session_info(
+     let codec_reported =
+         session["negotiatedStreamProfile"].get("codec").is_some() || features.contains_key("codec");
+     let mut negotiated = negotiated_profile(monitor, &Value::Object(features));
++    // Honor the server's actual stream rate ahead of the echoed request. The
++    // session may grant 60 fps even when a client requested 120.
++    let actual_rate = [&session["negotiatedStreamProfile"]["fps"], &session["monitorSettings"][0]["framesPerSecond"]]
++        .into_iter().filter_map(value_i64).find(|fps| (30..=360).contains(fps));
++    if let Some(rate) = actual_rate {
++        negotiated["fps"] = json!(rate);
++        negotiated["fpsSource"] = json!("server");
++    }
+     for key in ["bitDepth", "chromaFormat"] {
+         if session["finalizedStreamingFeatures"].get(key).is_some() {
+             negotiated[format!("{key}Source")] = json!("finalized");
+@@ -1760,6 +1768,11 @@ fn preserve_session_profile(info: &mut Value, previous: &Value) {
+         }
+     }
+     let updated = &mut info["negotiatedStreamProfile"];
++    // Sparse status polls can omit the server rate but repeat the request.
++    if updated.is_object() && updated["fpsSource"] != "server" && profile["fpsSource"] == "server" {
++        updated["fps"] = profile["fps"].clone();
++        updated["fpsSource"] = json!("server");
++    }
+     if updated.get("bitDepthSource").is_some() || updated.get("chromaFormatSource").is_some() {
+         updated["colorQuality"] = json!(profile_color(
+             &updated["bitDepth"],
+@@ -5555,6 +5568,29 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn stream_rate_respects_a_lower_grant_and_sparse_status_polls() {
++        let base = Url::parse(DEFAULT_STREAMING_BASE).unwrap();
++        let info = |fps: Value, actual: Value| {
++            let payload = json!({"session":{
++                "sessionId":"rate", "status":2, "negotiatedStreamProfile":{"fps":fps},
++                "monitorSettings":[{"framesPerSecond":actual}],
++                "sessionRequestData":{"clientRequestMonitorSettings":[{"framesPerSecond":120}]}
++            }});
++            session_info(&payload, &base, "auto", "123", "device").unwrap()
++        };
++        let granted = info(json!(60), json!(120));
++        assert_eq!(granted["negotiatedStreamProfile"]["fps"], 60);
++        assert_eq!(info(Value::Null, json!(60))["negotiatedStreamProfile"]["fps"], 60);
++        let mut polled = info(Value::Null, json!(0));
++        assert_eq!(polled["negotiatedStreamProfile"]["fps"], 120);
++        preserve_session_profile(&mut polled, &granted);
++        assert_eq!(polled["negotiatedStreamProfile"]["fps"], 60);
++        let mut updated = info(json!(120), json!(120));
++        preserve_session_profile(&mut updated, &granted);
++        assert_eq!(updated["negotiatedStreamProfile"]["fps"], 120);
++    }
++
+     #[test]
+     fn nested_negotiated_codec_overrides_feature_hints_without_guessing() {
+         let base = Url::parse(DEFAULT_STREAMING_BASE).unwrap();
 diff --git a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/lib.rs b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/lib.rs
-index fdb18b0..cec5cde 100644
+index fdb18b0..52b55da 100644
 --- a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/lib.rs
 +++ b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/lib.rs
 @@ -42,7 +42,7 @@ use microphone::MicrophoneController;
@@ -1951,6 +2255,61 @@ index fdb18b0..cec5cde 100644
  
  #[derive(Clone)]
  pub struct EventSender {
+@@ -2914,16 +2914,8 @@ fn media_stream_config(context: &SessionContext) -> MediaStreamConfig {
+         })
+         .filter(|(width, height)| (48..=4096).contains(width) && (48..=2304).contains(height))
+         .unwrap_or((1920, 1080));
+-    let fps = context
+-        .session
+-        .extra
+-        .get("negotiatedStreamProfile")
+-        .and_then(|profile| profile.get("fps"))
+-        .or_else(|| context.settings.get("fps"))
+-        .and_then(Value::as_u64)
+-        .and_then(|value| u32::try_from(value).ok())
+-        .unwrap_or(60)
+-        .clamp(1, MAX_STREAM_FPS);
++    // Keep decoder pacing in sync with RTSP when the server omits fps or sends null.
++    let fps = nvst_rtsp::negotiated_fps(context) as u32;
+     let bitrate_mbps = context
+         .settings
+         .get("maxBitrateMbps")
+@@ -5931,6 +5923,22 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn decoder_uses_negotiated_fps_or_the_requested_rate_when_unreported() {
++        for (profile, expected) in [
++            (json!({}), 120),
++            (json!({"fps": null}), 120),
++            (json!({"fps": 60}), 60),
++            (json!({"fps": 120}), 120),
++        ] {
++            let mut value = synthetic_context("fps-config", json!([]));
++            value["settings"] = json!({"resolution": "3840x2160", "codec": "H265", "fps": 120});
++            value["session"]["negotiatedStreamProfile"] = profile;
++            let context: SessionContext = serde_json::from_value(value).expect("context");
++            assert_eq!(media_stream_config(&context).fps, expected);
++        }
++    }
++
+     #[test]
+     fn derives_bounded_windows_media_configuration_from_stream_settings() {
+         let mut value = synthetic_context("media-config", json!([]));
+diff --git a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/nvst_rtsp.rs b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/nvst_rtsp.rs
+index 70cb375..6c422cb 100644
+--- a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/nvst_rtsp.rs
++++ b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-core/src/nvst_rtsp.rs
+@@ -1559,7 +1559,7 @@ fn resolution(context: &SessionContext) -> (u64, u64) {
+         .unwrap_or((1920, 1080))
+ }
+ 
+-fn negotiated_fps(context: &SessionContext) -> u64 {
++pub(super) fn negotiated_fps(context: &SessionContext) -> u64 {
+     context
+         .session
+         .extra
 diff --git a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/lib.rs b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/lib.rs
 index bc4b4ee..0f13df5 100644
 --- a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/lib.rs
@@ -1964,10 +2323,118 @@ index bc4b4ee..0f13df5 100644
  pub use frame_stage_timing::{FrameStageTimings, StageSummary};
  pub use nvst_haptics::{NvstControllerRumble, NvstHaptics};
 diff --git a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst.rs b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst.rs
-index a221803..77315a4 100644
+index a221803..ddcb51c 100644
 --- a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst.rs
 +++ b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst.rs
-@@ -4415,7 +4415,7 @@ impl NvstVideoReceiver {
+@@ -3215,7 +3215,7 @@ impl VideoAccessUnitAssembler {
+                 });
+             }
+         }
+-        strip_trailing_access_unit_delimiter(self.codec, &mut bytes);
++        let keyframe = finalize_video_access_unit(self.codec, &mut bytes, self.keyframe_hint);
+         if !self.first_access_unit_logged {
+             self.first_access_unit_logged = true;
+             eprintln!(
+@@ -3237,34 +3237,51 @@ impl VideoAccessUnitAssembler {
+             timestamp,
+             frame_index: header.frame_index,
+             first_stream_packet_index,
+-            keyframe: video_access_unit_is_keyframe(self.codec, &bytes, self.keyframe_hint),
++            keyframe,
+             contiguous: true,
+             bytes,
+         }))
+     }
+ }
+ 
+-fn strip_trailing_access_unit_delimiter(codec: NvstVideoCodec, bytes: &mut Vec<u8>) {
++/// Find key slices and trim a terminal access unit delimiter in one Annex B scan.
++/// A delimiter can never be an IDR or IRAP slice. AV1 uses the frame header instead.
++fn finalize_video_access_unit(
++    codec: NvstVideoCodec,
++    bytes: &mut Vec<u8>,
++    frame_header_hint: bool,
++) -> bool {
+     if codec == NvstVideoCodec::Av1 {
+-        return;
++        return frame_header_hint;
+     }
++    let mut keyframe = false;
++    let mut terminal_aud = None;
+     let mut offset = 0;
+-    let mut last_nal = None;
+     while let Some((start, prefix_len)) = find_annex_b_start_code(&bytes[offset..]) {
+         let start = offset + start;
+-        let nal_start = start + prefix_len;
+-        last_nal = Some((start, nal_start));
+-        offset = nal_start;
+-    }
+-    if let Some((start, nal_start)) = last_nal
+-        && bytes.get(nal_start).is_some_and(|header| match codec {
+-            NvstVideoCodec::H264 => header & 0x1f == 9,
+-            NvstVideoCodec::H265 => (header >> 1) & 0x3f == 35,
+-            NvstVideoCodec::Av1 => false,
+-        })
+-    {
++        offset = start + prefix_len;
++        // A bare final prefix means the previous NAL was not terminal.
++        let Some(&header) = bytes.get(offset) else {
++            return keyframe;
++        };
++        let (is_key, is_aud) = match codec {
++            NvstVideoCodec::H264 => {
++                let kind = header & 0x1f;
++                (kind == 5, kind == 9)
++            }
++            NvstVideoCodec::H265 => {
++                let kind = (header >> 1) & 0x3f;
++                (matches!(kind, 16..=21), kind == 35)
++            }
++            NvstVideoCodec::Av1 => unreachable!(),
++        };
++        keyframe |= is_key;
++        terminal_aud = is_aud.then_some(start);
++    }
++    if let Some(start) = terminal_aud {
+         bytes.truncate(start);
+     }
++    keyframe
+ }
+ 
+ fn video_picture_payload(codec: NvstVideoCodec, payload: &[u8]) -> Option<&[u8]> {
+@@ -3301,31 +3318,6 @@ fn video_picture_payload(codec: NvstVideoCodec, payload: &[u8]) -> Option<&[u8]>
+     }
+ }
+ 
+-fn video_access_unit_is_keyframe(
+-    codec: NvstVideoCodec,
+-    bytes: &[u8],
+-    frame_header_hint: bool,
+-) -> bool {
+-    if codec == NvstVideoCodec::Av1 {
+-        return frame_header_hint;
+-    }
+-    let mut offset = 0;
+-    while let Some((start, prefix_len)) = find_annex_b_start_code(&bytes[offset..]) {
+-        let nal_start = offset + start + prefix_len;
+-        if let Some(nal_header) = bytes.get(nal_start)
+-            && match codec {
+-                NvstVideoCodec::H264 => nal_header & 0x1f == 5,
+-                NvstVideoCodec::H265 => matches!((nal_header >> 1) & 0x3f, 16..=21),
+-                NvstVideoCodec::Av1 => false,
+-            }
+-        {
+-            return true;
+-        }
+-        offset = nal_start;
+-    }
+-    false
+-}
+-
+ fn find_annex_b_start_code(bytes: &[u8]) -> Option<(usize, usize)> {
+     for (offset, prefix) in bytes.windows(3).enumerate() {
+         if prefix == [0, 0, 1] {
+@@ -4415,7 +4407,7 @@ impl NvstVideoReceiver {
          if self.state != NvstReceiverState::Running {
              return None;
          }
@@ -1976,7 +2443,7 @@ index a221803..77315a4 100644
          let epoch_at = self.frame_progress.first_authenticated_at;
          let base = if !self.frame_progress.first_keyframe_assembled {
              epoch_at?
-@@ -7554,6 +7554,7 @@ fn run_nvst_udp_receiver(
+@@ -7554,6 +7546,7 @@ fn run_nvst_udp_receiver(
      let mut receiver_reports_sent = 0_u64;
      let stats_origin = Instant::now();
      let mut last_stats_log = Instant::now();
@@ -1984,7 +2451,7 @@ index a221803..77315a4 100644
      let mut reported_port_unreachable = false;
      loop {
          loop {
-@@ -7783,7 +7784,13 @@ fn run_nvst_udp_receiver(
+@@ -7783,7 +7776,13 @@ fn run_nvst_udp_receiver(
          }
          let packets_stalled = timeout.is_some();
          forward_optional(&event_sender, timeout);
@@ -1999,6 +2466,89 @@ index a221803..77315a4 100644
              && let Some(event) = receiver.poll_frame_progress(
                  now,
                  NvstFrameProgressPolicy {
+@@ -10402,28 +10401,72 @@ mod tests {
+     #[test]
+     fn strips_a_terminal_access_unit_delimiter_before_decoder_submission() {
+         let mut bytes = vec![0, 0, 0, 1, 0x65, 0xaa, 0, 0, 0, 1, 0x09, 0xf0];
+-        strip_trailing_access_unit_delimiter(NvstVideoCodec::H264, &mut bytes);
++        assert!(finalize_video_access_unit(NvstVideoCodec::H264, &mut bytes, false));
+         assert_eq!(bytes, [0, 0, 0, 1, 0x65, 0xaa]);
+ 
+         let mut bytes = vec![0, 0, 0, 1, 0x09, 0xf0, 0, 0, 1, 0x61, 0xbb];
+-        strip_trailing_access_unit_delimiter(NvstVideoCodec::H264, &mut bytes);
++        assert!(!finalize_video_access_unit(NvstVideoCodec::H264, &mut bytes, true));
+         assert_eq!(bytes, [0, 0, 0, 1, 0x09, 0xf0, 0, 0, 1, 0x61, 0xbb]);
+     }
+ 
+     #[test]
+-    fn annex_b_terminal_start_code_does_not_panic() {
+-        for codec in [NvstVideoCodec::H264, NvstVideoCodec::H265] {
++    fn annex_b_key_slice_anywhere_survives_trimming_only_the_last_delimiter() {
++        for (codec, delta, key, aud) in [
++            (NvstVideoCodec::H264, 0x61, 0x65, 0x09),
++            (NvstVideoCodec::H265, 2, 19 << 1, 35 << 1),
++        ] {
++            let picture = [
++                0, 0, 1, delta, 0xaa, 0, 0, 0, 1, key, 0xbb, 0, 0, 1, delta, 0xcc,
++                0, 0, 1, aud, 0xf0,
++            ];
++            let mut bytes = picture.to_vec();
++            bytes.extend_from_slice(&[0, 0, 0, 1, aud, 0xf0, 0, 0]);
++            assert!(finalize_video_access_unit(codec, &mut bytes, false));
++            assert_eq!(bytes, picture);
++        }
++    }
++
++    #[test]
++    fn annex_b_empty_and_incomplete_units_are_preserved() {
++        for (codec, key, aud) in [
++            (NvstVideoCodec::H264, 0x65, 0x09),
++            (NvstVideoCodec::H265, 19 << 1, 35 << 1),
++        ] {
++            for input in [&[][..], &[0], &[0, 0], &[0; 8], &[0, 0, 1], &[0, 0, 0, 1]] {
++                let mut bytes = input.to_vec();
++                assert!(!finalize_video_access_unit(codec, &mut bytes, true));
++                assert_eq!(bytes, input);
++            }
+             for suffix in [&[0, 0, 1][..], &[0, 0, 0, 1][..]] {
+-                let mut bytes = vec![0, 0, 1, 0x61, 0xaa];
+-                bytes.extend_from_slice(suffix);
+-                let expected = bytes.clone();
+-                strip_trailing_access_unit_delimiter(codec, &mut bytes);
+-                assert_eq!(bytes, expected);
+-                assert!(!video_access_unit_is_keyframe(codec, &bytes, false));
++                let mut picture = vec![0, 0, 1, key, 0xaa, 0, 0, 1, aud, 0xf0];
++                picture.extend_from_slice(suffix);
++                let mut bytes = picture.clone();
++                assert!(finalize_video_access_unit(codec, &mut bytes, false));
++                assert_eq!(bytes, picture);
+             }
+         }
+     }
+ 
++    #[test]
++    fn annex_b_hevc_only_counts_irap_types_16_through_21() {
++        for kind in 0..64 {
++            let mut bytes = vec![0, 0, 1, (kind << 1) | 1, 1, 0xaa];
++            let expected = matches!(kind, 16..=21);
++            assert_eq!(finalize_video_access_unit(NvstVideoCodec::H265, &mut bytes, !expected), expected);
++            assert_eq!(bytes.len(), if kind == 35 { 0 } else { 6 });
++        }
++    }
++
++    #[test]
++    fn av1_ignores_annex_b_lookalikes_and_uses_only_the_hint() {
++        let payload = [0, 0, 1, 0x65, 0xaa, 0, 0, 1, 0x09, 0xf0];
++        for hint in [false, true] {
++            let mut bytes = payload.to_vec();
++            assert_eq!(finalize_video_access_unit(NvstVideoCodec::Av1, &mut bytes, hint), hint);
++            assert_eq!(bytes, payload);
++        }
++    }
++
+     #[test]
+     fn assembles_a_single_packet_frame_without_the_picture_data_flag() {
+         let header = NvVideoPacket {
 diff --git a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst_udp_pump.rs b/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst_udp_pump.rs
 index 4f947a3..c4b4541 100644
 --- a/vendor/OpenNOW/native/opennow-streamer/crates/opennow-streamer-transport/src/nvst_udp_pump.rs

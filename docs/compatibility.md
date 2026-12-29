@@ -1,10 +1,14 @@
 # Which LG TVs can run GFN?
 
-**The OLED55C9 is the only model with a confirmed gameplay test here.** Player 1.4.4 received and displayed 60 fps at 1920 × 1080 over Wi-Fi using H.265. A separate **4K** gameplay test on the same TV also ran smoothly over Wi-Fi. We don’t have a measured frame rate for that session.
+**The OLED55C9 is the only model with a confirmed gameplay test here.** Player 1.4.4 received and displayed 60 fps at 1920 × 1080 over Wi-Fi using H.265. The owner also reported smooth **4K at 60 fps** over Wi-Fi on the same TV.
 
 **Silent renewal worked on an OLED55C9PLA with firmware 05.50.00.** With weekly Mac renewal off, the 1.4.8 Ribbon build renewed on two full starts. On the second start, LG’s timer went from `999:59:19` to `1000:00:00`. This TV didn’t need the weekly fallback that opens Developer Mode.
 
 [Install on your TV](../README.md#install-and-play) · [2018–2019](#older-lg-tvs) · [2020 and later](#newer-lg-tvs) · [Report a result](#report-a-result)
+
+## 4K at 120 fps
+
+LG lists a [4K120 HEVC decoder on the OLED55C9PLA](https://www.lg.com/ch_de/tvs-soundbars/oled/oled55c9pla/). Its [webOS 4.5 media guide](https://webostv.developer.lge.com/develop/specifications/video-audio-45) documents 4K60. The C9 is outside [NVIDIA’s official 4K120 TV list](https://nvidia.custhelp.com/app/answers/detail/a_id/5410). Ultra+ requests 120 fps through the native player. [Check both frame counters](wifi.md#check-4k120) to see what the session delivers.
 
 ## Find your series
 
@@ -33,7 +37,7 @@ The family names and OS versions come from [LG US](https://www.lg.com/us/support
 
 **Check LG Apps for GeForce NOW first.** [LG’s list of TVs with the official app](https://www.lg.com/us/support/help-library/lg-tv-nvidia-geforce-now-compatible-tvs-CT10000018-20152438861512) includes select models from 2020 onward.
 
-The [upstream player](https://github.com/Maurxp/GFNwebOS/blob/v1.4.3/README.md#supported-tvs) targets webOS 4 and newer. These families may run the C9 build, but all are unverified here. The C9 presets disable AV1 and limit 1440p and 4K to 60 fps even on newer hardware.
+The [upstream player](https://github.com/Maurxp/GFNwebOS/blob/v1.4.3/README.md#supported-tvs) targets webOS 4 and newer. These families may run the C9 build, but all are unverified here. The C9 presets disable AV1 and keep 1440p at up to 60 fps. For 4K, see [Ultra and Ultra+](wifi.md#check-4k120).
 
 | Model year | OLED families | Other series to check |
 | --- | --- | --- |

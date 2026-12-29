@@ -12,7 +12,7 @@ This community project builds on [GFNwebOS](https://github.com/Maurxp/GFNwebOS) 
 
 | LG TV | Status |
 | --- | --- |
-| **OLED55C9** (2019) | **Tested over Wi-Fi** · 1080p at 60 fps and smooth 4K gameplay |
+| **OLED55C9** (2019) | **Tested over Wi-Fi** · 1080p60 and 4K60 |
 | Other C9 sizes, B9, E9, R9, W9, Z9 (2019) | Promising, untested |
 | B8, C8, E8, G8, W8 (2018) | Promising, untested |
 | Other webOS 4+ TVs | Check the [hardware exceptions](docs/compatibility.md#check-these-exceptions-first), especially 2019 UM models |
@@ -60,9 +60,9 @@ To reopen the installer, double-click `build/GFN Installer.app` in Finder.
 
 ### 3. Start a game
 
-In **GFN**, sign in with NVIDIA. Open **Controllers**, put your controller in pairing mode and select it. Choose **Settings → Picture → C9 preset → Balanced** for your first game. For 4K, try **Ultra** and start a new session.
+In **GFN**, sign in with NVIDIA. Open **Controllers**, put your controller in pairing mode and select it. Choose **Settings → Picture → C9 preset → Balanced** for your first game. For 4K60, choose **Ultra**. In player 1.4.10, **Ultra+** requests 4K120 where available. Start a new session after switching.
 
-Press **Red** on the LG remote during play to check resolution and frame rate. [Picture settings and Wi-Fi help](docs/wifi.md)
+Press **Red** on the LG remote during play to compare incoming and displayed frame rates. [Picture settings and Wi-Fi help](docs/wifi.md)
 
 ## Keep the app installed
 

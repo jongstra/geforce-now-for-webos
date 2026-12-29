@@ -81,7 +81,7 @@ Choose one during installation. **Eclipse** is the default. The Mac installer re
 
 Close any running game. In Dev Manager, install the new IPK from the table above. With GFN Installer, use the [latest installer](../README.md#1-choose-your-download), reconnect, choose a design and select **Install and open**. Automatic player updates are disabled.
 
-Version 1.4.9 updates versions 1.4.4 through 1.4.8 in place. The new name on TV Home is **GFN**. The internal ID stays the same to preserve your existing installation.
+Version 1.4.10 updates versions 1.4.4 through 1.4.9 in place. The new name on TV Home is **GFN**. The internal ID stays the same to preserve your existing installation.
 
 The original **GFN webOS (dev)** app has its own ID and data. If detected, the installer offers to remove only `io.github.gfnwebos` version 0.2.0 after the TV accepts the new app’s launch request. Sign out of the old account first. Uninstalling an app can leave data outside its installation directory.
 
