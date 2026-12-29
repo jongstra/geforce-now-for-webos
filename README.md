@@ -12,7 +12,7 @@ This community project builds on [GFNwebOS](https://github.com/Maurxp/GFNwebOS) 
 
 | LG TV | Status |
 | --- | --- |
-| **OLED55C9** (2019) | **Tested over Wi-Fi** · 1080p60 and 4K60 |
+| **OLED55C9** (2019) | **Tested over Wi-Fi** · 1080p60 and 4K60 · [Ultra+ results](docs/compatibility.md#4k-at-120-fps) |
 | Other C9 sizes, B9, E9, R9, W9, Z9 (2019) | Promising, untested |
 | B8, C8, E8, G8, W8 (2018) | Promising, untested |
 | Other webOS 4+ TVs | Check the [hardware exceptions](docs/compatibility.md#check-these-exceptions-first), especially 2019 UM models |

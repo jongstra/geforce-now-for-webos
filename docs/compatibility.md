@@ -8,7 +8,14 @@
 
 ## 4K at 120 fps
 
-On the OLED55C9PLA, player 1.4.10 ran a 3840 × 2160 H.265 session with Ultra+ selected. The TV reported 87 fps in gameplay and 93 fps in the menu in two snapshots. Sustained 120 fps and physical panel refresh remain unverified.
+With **Ultra+** selected, GFN 1.4.11 requested 120 fps at 3840 × 2160 over Wi-Fi on the OLED55C9PLA. The H.265 stream showed these readings in two snapshots.
+
+| Scene | Frames received | Decoder accepted | TV displayed | TV drops |
+| --- | ---: | ---: | ---: | ---: |
+| Gameplay | 93 fps | 93 fps | 93 fps | 0/s |
+| Load menu | 95 fps | 94 fps | 95 fps | 0/s |
+
+The TV kept up with the incoming stream in both snapshots. Sustained 120 fps and the panel’s physical refresh rate remain unverified.
 
 LG lists a [4K120 HEVC decoder on the OLED55C9PLA](https://www.lg.com/ch_de/tvs-soundbars/oled/oled55c9pla/). Its [webOS 4.5 media guide](https://webostv.developer.lge.com/develop/specifications/video-audio-45) documents 4K60. The C9 is outside [NVIDIA’s official 4K120 TV list](https://nvidia.custhelp.com/app/answers/detail/a_id/5410). Ultra+ requests 120 fps through the native player. [Check the frame counters](wifi.md#check-4k120) to see what the session delivers.
 

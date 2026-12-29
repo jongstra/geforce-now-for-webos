@@ -32,7 +32,7 @@ Open **Developer Mode** on the TV and check **Remain Session**. A full 1,000 hou
 | --- | --- |
 | **Manual** | Press **Extend** in LG Developer Mode while online, before time runs out. A 30-day reminder gives a buffer for a 1,000-hour session. |
 | **TV launch check** (experimental) | If you open GFN regularly, turn on **Settings → General → Renew on launch** in GFN. No computer needed. |
-| **Weekly Mac backup** | Useful for long breaks. After **Connect**, check **Renew Developer Mode weekly from this Mac**. After installation, choose **Enable weekly Mac renewal** on the Done screen. |
+| **Weekly Mac backup** | Useful for long breaks. Check **Renew Developer Mode weekly from this Mac** after connecting, or choose **Enable weekly Mac renewal** on the Done screen after installation. |
 
 **If time runs out**, LG no longer lets you extend that session. The next reboot disables Developer Mode and removes apps installed through it. Re-enable Developer Mode, restart the TV, enable Key Server, reconnect and reinstall. Set up renewal again. LG also lists ten TV reboots without network access as a reason Developer Mode turns off. [LG’s session rules](https://webostv.developer.lge.com/develop/getting-started/developer-mode-app)
 
