@@ -38,7 +38,9 @@ Open **Developer Mode** on the TV and check **Remain Session**. A full 1,000 hou
 
 Enable **Settings → General → Renew on launch** on the TV. This setting starts off and applies to all GFN accounts on that TV. Turning it on triggers the first attempt. Each full launch tries again in the background. Resuming the app or starting a game within GFN skips this step.
 
-Highlight **Renew on launch** to see LG’s countdown before and after the request in hours, minutes and seconds. For a second test, wait a minute, press **Back** from the library, choose **Exit**, then reopen GFN from Home. Leave Mac renewal off and avoid pressing **Extend** while comparing readings.
+Highlight **Renew on launch** to see **LG timer at last check**. The two values show what LG reported before and after the request in hours, minutes and seconds. They stay fixed until the next check. Open LG Developer Mode to check the time remaining now.
+
+To repeat the test, wait a minute, press **Back** from the library, choose **Exit**, then reopen GFN from Home. Leave Mac renewal off and avoid pressing **Extend** while comparing readings.
 
 | Status | Meaning |
 | --- | --- |
