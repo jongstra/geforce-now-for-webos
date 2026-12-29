@@ -27,55 +27,104 @@ enum Step { case pair, review, done }
     @Published var managed = false
     @Published var confirmed = false
     @Published var remember = installerDefaults?.object(forKey: "rememberPairing") as? Bool ?? true
-    @Published var hasPairing = false
+    @Published var passphraseVisible = false
+    @Published private(set) var lastAddress = installerDefaults?.string(forKey:"lastTVAddress") ?? ""
+    @Published var hasPairing = installerDefaults?.bool(forKey:"hasSavedTVPairing") ?? false
+    // A successful connection only needs a write if its details changed.
+    // Reuse the already-unlocked pair for a retry or Back in this window.
     private var pairing = PairingStore()
+    private var remembered: TVPairing?
+    #if TEST
+    var pairingAccesses: [Int] { [pairing.reads, pairing.writes] }
+    #endif
+
     private var autofilledAddress: String?
     private var initialized = false
 
-    func loadPairing() {
-        guard remember else { return }
-        do {
-            if let saved = try pairing.read() {
-                hasPairing = true
-                guard address.isEmpty || ip == saved.address else { return }
-                address = saved.address
-                code = saved.passphrase
-                autofilledAddress = saved.address
-            }
-        } catch {
-            hasPairing = true
-            problem = error.localizedDescription
+    // Preferences contain only the address and a hint for the empty password field.
+    // Always check the binding inside Keychain before using the saved passphrase.
+    private func saveAddress(_ value: String, paired: Bool) {
+        lastAddress = value
+        hasPairing = paired
+        if value.isEmpty { installerDefaults?.removeObject(forKey:"lastTVAddress") }
+        else { installerDefaults?.set(value, forKey:"lastTVAddress") }
+        installerDefaults?.set(paired, forKey:"hasSavedTVPairing")
+    }
+    var canUseSaved: Bool { remember && hasPairing && !lastAddress.isEmpty && ip == lastAddress }
+    var canConnect: Bool { localAddress(ip) && (validCode(code) || (code.isEmpty && canUseSaved)) }
+    func rememberConnectedTV(_ pair: TVPairing) throws {
+        guard remember else { saveAddress(pair.address, paired:false); return }
+        if remembered != pair {
+            do { try pairing.save(pair) }
+            catch { saveAddress(pair.address, paired:false); throw error }
+            remembered = pair
         }
+        saveAddress(pair.address, paired:true)
+    }
+    func loadPairing() {
+        guard remember, !busy, stage == .pair else { return }
+        passphraseVisible = false
+        do {
+            if remembered == nil { remembered = try pairing.read() }
+            guard let saved = remembered else {
+                saveAddress(lastAddress, paired:false)
+                problem = "No saved TV in Keychain. Enter the details shown in Developer Mode."
+                return
+            }
+            guard ip.isEmpty || ip == saved.address else {
+                problem = "The saved passphrase belongs to a different TV address. Enter the current passphrase."
+                return
+            }
+            saveAddress(saved.address, paired:true)
+            address = saved.address
+            code = saved.passphrase
+            autofilledAddress = saved.address
+        } catch { problem = error.localizedDescription }
+    }
+    func togglePassphrase() {
+        guard !busy, stage == .pair else { return }
+        if !passphraseVisible && code.isEmpty && canUseSaved {
+            loadPairing()
+            guard !code.isEmpty else { return }
+        }
+        passphraseVisible.toggle()
     }
     func start() {
         closed = false
         guard !initialized else { return }
         initialized = true
         updateStatus()
-        loadPairing()
+        if localAddress(lastAddress) { address = lastAddress }
     }
     func changeAddress(_ value: String) {
         address = value
+        passphraseVisible = false
         if let saved = autofilledAddress, saved != ip {
             code = ""
             autofilledAddress = nil
         }
     }
     func forgetTV() {
+        guard !busy else { return }
+        passphraseVisible = false
         do {
-            try pairing.forget()
-            hasPairing = false
+            if remember { try pairing.forget() }
+            remembered = nil
+            saveAddress("", paired:false)
             autofilledAddress = nil
             address = ""
             code = ""
         } catch { problem = error.localizedDescription }
     }
     func setRemember(_ value: Bool) {
-        guard !busy else { return }
-        if !value && hasPairing {
+        guard !busy, value != remember else { return }
+        passphraseVisible = false
+        // Previous versions may have a Keychain record without a preference hint.
+        if !value {
             do {
                 try pairing.forget()
-                hasPairing = false
+                remembered = nil
+                saveAddress(lastAddress, paired:false)
                 if autofilledAddress != nil { code = "" }
                 autofilledAddress = nil
             } catch { problem = error.localizedDescription; return }
@@ -86,7 +135,7 @@ enum Step { case pair, review, done }
     func back() {
         guard !busy else { return }
         reset()
-        if hasPairing { loadPairing() }
+        if canUseSaved && remembered != nil { loadPairing() }
     }
 
     #if TEST
@@ -135,10 +184,16 @@ enum Step { case pair, review, done }
         session = nil
     }
     func windowClosed() {
+        passphraseVisible = false
+        remembered = nil
+        code = ""
+        autofilledAddress = nil
+        initialized = false
         closed = true
         clearSession()
     }
     private func expire() {
+        remembered = nil
         clearSession()
         if stage == .review {
             reset()
@@ -169,6 +224,7 @@ enum Step { case pair, review, done }
         return active
     }
     func reset() {
+        passphraseVisible = false
         autofilledAddress = nil
         clearSession()
         code = ""
@@ -179,7 +235,25 @@ enum Step { case pair, review, done }
         stage = .pair
     }
     func connect() {
-        guard !busy, stage == .pair, localAddress(ip), validCode(code) else { return }
+        guard !busy, stage == .pair, canConnect else { return }
+        passphraseVisible = false
+        let host = ip
+        status = "Checking Key Server…"
+        Task {
+            do {
+                try await TVSession.checkKeyServer(host)
+                self.status = ""
+                guard !self.closed, self.ip == host, self.stage == .pair else { return }
+                self.pairWithTV()
+            } catch {
+                self.status = ""
+                self.problem = error.localizedDescription
+            }
+        }
+    }
+    private func pairWithTV() {
+        if code.isEmpty && canUseSaved { loadPairing() }
+        guard validCode(code) else { return }
         let host = ip, pass = code, resources = Bundle.main.resourceURL!
         code = ""
         autofilledAddress = nil
@@ -194,12 +268,8 @@ enum Step { case pair, review, done }
                 let old = active.originalInstalled()
                 DispatchQueue.main.async {
                     guard !self.closed else { active.clear(); self.reset(); return }
-                    if self.remember {
-                        do {
-                            try self.pairing.save(TVPairing(address:host, passphrase:pass))
-                            self.hasPairing = true
-                        } catch { self.problem = error.localizedDescription }
-                    }
+                    do { try self.rememberConnectedTV(TVPairing(address:host, passphrase:pass)) }
+                    catch { self.problem = error.localizedDescription }
                     self.details = info
                     self.hasOriginal = old
                     self.updateStatus()
@@ -210,6 +280,10 @@ enum Step { case pair, review, done }
             } catch {
                 DispatchQueue.main.async {
                     self.reset()
+                    if !self.closed && self.remember, let pair = self.remembered,
+                       pair.address == self.ip && pair.passphrase == pass {
+                        self.loadPairing()
+                    }
                     self.problem = error.localizedDescription
                 }
             }
@@ -247,13 +321,13 @@ enum Step { case pair, review, done }
                     self.updateStatus()
                     self.opened = launched
                     self.oldResult = old
-                    if !renewOnly { self.stage = .done }
+                    if !renewOnly { self.remembered = nil; self.stage = .done }
                     if !enroll && !self.confirmed {
                         self.hold(active, until:deadline)
                     } else {
                         active.clear()
                     }
-                    if renewOnly && self.hasPairing && !self.closed { self.loadPairing() }
+                    if renewOnly && self.canUseSaved && self.remembered != nil && !self.closed { self.loadPairing() }
                     self.problem = note
                 }
             } catch {
@@ -378,15 +452,34 @@ struct SetupWindow: View {
                         }
                         VStack(alignment:.leading,spacing:6) {
                             Text("TV passphrase").fontWeight(.medium)
-                            SecureField("6 characters",text:$model.code).accessibilityLabel("TV passphrase")
-                        }.frame(width:165)
+                            HStack(spacing:6) {
+                                let prompt = model.canUseSaved ? "Saved" : "6 characters"
+                                Group {
+                                    if model.passphraseVisible {
+                                        TextField(prompt,text:$model.code).autocorrectionDisabled()
+                                    } else {
+                                        SecureField(prompt,text:$model.code)
+                                    }
+                                }.accessibilityLabel("TV passphrase")
+                                let label = model.passphraseVisible ? "Hide passphrase" : "Show passphrase"
+                                Button(action:model.togglePassphrase) {
+                                    Image(systemName:model.passphraseVisible ? "eye.slash" : "eye")
+                                        .frame(width:28,height:28).contentShape(Rectangle())
+                                }.buttonStyle(.plain).help(label).accessibilityLabel(label)
+                            }
+                        }.frame(width:198)
                     }.textFieldStyle(.roundedBorder).controlSize(.large).disabled(model.busy)
                     HStack {
-                        Toggle("Remember this TV in Keychain",isOn:Binding(get:{model.remember},set:model.setRemember))
+                        Toggle("Save passphrase in Keychain",isOn:Binding(get:{model.remember},set:model.setRemember))
                         Spacer()
-                        if model.hasPairing { Button("Forget TV") { model.forgetTV() } }
+                        if !model.lastAddress.isEmpty {
+                            Button("Forget TV") { model.forgetTV() }
+                        } else if model.remember {
+                            Button("Use saved TV") { model.loadPairing() }
+                                .disabled(!model.code.isEmpty || !model.ip.isEmpty)
+                        }
                     }.disabled(model.busy)
-                    Text(model.hasPairing ? "If the TV shows a different passphrase, replace it here. A successful connection updates the saved details." : "Use the case-sensitive passphrase on the TV. When enabled, Keychain saves the IP and passphrase after a successful connection.")
+                    Text(model.canUseSaved ? "Click Connect to use the saved passphrase, or enter a new one if it changed on the TV." : "This Mac remembers the IP after you connect. Enter the six characters exactly as shown on the TV.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
                 }
             } else if model.stage == .review {
@@ -462,7 +555,7 @@ struct SetupWindow: View {
                     Spacer()
                     if model.stage == .pair {
                         Button("Connect") { model.connect() }.keyboardShortcut(.defaultAction).buttonStyle(ActionStyle())
-                            .disabled(!localAddress(model.ip) || !validCode(model.code))
+                            .disabled(!model.canConnect)
                     } else if model.stage == .review {
                         if model.renew && !model.removeOld {
                             Button("Renew only") { model.install(renewOnly:true) }
@@ -479,6 +572,14 @@ struct SetupWindow: View {
         .frame(width:636,height:620,alignment:.topLeading)
         .onAppear { model.start() }
         .onDisappear { model.windowClosed() }
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didResignActiveNotification)) { _ in
+            model.passphraseVisible = false
+        }
+        .task(id:model.passphraseVisible) {
+            guard model.passphraseVisible else { return }
+            do { try await Task.sleep(for:.seconds(15)) } catch { return }
+            model.passphraseVisible = false
+        }
         .interactiveDismissDisabled(model.busy)
         .onChange(of:model.busy) { _, value in
             NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain })?.standardWindowButton(.closeButton)?.isEnabled = !value

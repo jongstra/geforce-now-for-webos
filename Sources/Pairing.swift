@@ -24,14 +24,16 @@ struct TVPairing: Codable, Equatable, Sendable {
     }
 }
 
-// One generic password. Both the IP and passphrase go in the protected data,
-// never in the item's searchable attributes or in preferences.
+// Keep the address binding inside the protected record, including legacy pairs.
+// Preferences can supply the address but never the passphrase.
 struct PairingStore {
     #if TEST
     private var bytes: Data?
+    private(set) var reads = 0
+    private(set) var writes = 0
     init() {}
-    mutating func save(_ pair: TVPairing) throws { bytes = try JSONEncoder().encode(pair) }
-    func read() throws -> TVPairing? { try bytes.map(TVPairing.decode) }
+    mutating func save(_ pair: TVPairing) throws { bytes = try JSONEncoder().encode(pair); writes += 1 }
+    mutating func read() throws -> TVPairing? { reads += 1; return try bytes.map(TVPairing.decode) }
     mutating func forget() throws { bytes = nil }
     #else
     private let item: [String:Any] = [

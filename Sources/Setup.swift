@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import Darwin
+import Network
 
 struct SetupFailure: LocalizedError {
     let message: String
@@ -95,6 +96,9 @@ final class TVSession: Sendable {
         p.waitUntilExit()
         let out = String(decoding: result, as: UTF8.self)
         guard DispatchTime.now() < deadline, p.terminationStatus == 0, (code == nil || sent) else {
+            if code != nil && !sent {
+                throw SetupFailure("Couldn’t get a key from the TV. Your passphrase hasn’t been checked. Verify the TV IP, turn Key Server off and on, and allow Local Network access on this Mac.")
+            }
             if out.localizedCaseInsensitiveContains("wrong passphrase") || out.contains("authentication methods failed") {
                 throw SetupFailure("Check the six characters on your TV. Capital letters matter. Then connect again.")
             }
@@ -125,6 +129,43 @@ final class TVSession: Sendable {
         let version = try cli("install",["--version"],error: "Could not start LG’s webOS tools.")
         guard version.contains("3.2.6") else { throw SetupFailure("Unexpected LG tools version.") }
     }
+    // Check access from this app, since a shell or another installer can have
+    // different macOS permissions. No pairing data is sent on this connection.
+    static func checkKeyServer(_ address: String) async throws {
+        #if TEST
+        guard address == "127.0.0.1" else { throw SetupFailure("Test requires a local simulator.") }
+        #else
+        guard localAddress(address) else { throw SetupFailure("Enter the TV’s local IPv4 address.") }
+        #endif
+        let connection = NWConnection(host:NWEndpoint.Host(address), port:9991, using:.tcp)
+        let (states, events) = AsyncStream<NWConnection.State>.makeStream()
+        connection.stateUpdateHandler = { events.yield($0) }
+        let timeout = Task {
+            try await Task.sleep(for:.seconds(10))
+            events.finish()
+        }
+        defer {
+            timeout.cancel()
+            events.finish()
+            connection.cancel()
+        }
+        connection.start(queue:DispatchQueue(label:"local.gfnc9.installer.keyserver"))
+        // A first-time permission alert can put the connection in .waiting
+        // until macOS receives the user's choice and retries automatically.
+        for await state in states {
+            switch state {
+            case .ready: return
+            case .waiting(.posix(.ECONNREFUSED)), .failed(.posix(.ECONNREFUSED)):
+                throw SetupFailure("The address refused the connection. Check the TV IP and switch on Key Server in Developer Mode. Your passphrase hasn’t been checked.")
+            case .failed, .cancelled: events.finish()
+            default: break
+            }
+        }
+        if connection.currentPath?.unsatisfiedReason == .localNetworkDenied {
+            throw SetupFailure("macOS blocked local network access. Allow GFN Installer in System Settings → Privacy & Security → Local Network, then click Connect again. Your passphrase hasn’t been checked.")
+        }
+        throw SetupFailure("Key Server didn’t respond. Check the TV IP, Key Server and home network. Your passphrase hasn’t been checked.")
+    }
     func pair(address: String, code: String) throws -> String {
         #if TEST
         guard address == "127.0.0.1" else { throw SetupFailure("Test requires a local simulator.") }
@@ -137,7 +178,7 @@ final class TVSession: Sendable {
         let keyFailure = "Check the TV address, enable Key Server again and allow Local Network access on the Mac. Both devices need to be on the same home network."
         _ = try cli("novacom",["-d","lgc9","--getkey"], timeout: 30, code: code, error: keyFailure)
         let details = try cli("device", ["-d","lgc9","--system-info"], timeout: 38,
-                              error: "Could not verify the TV. Check the passphrase and make sure Developer Mode is on, then try again.")
+                              error: "Got the TV key, but couldn’t read the TV details. Check that Dev Mode Status is on and the TV is still connected.")
         var attributes = [String:String]()
         for line in details.split(whereSeparator: { $0.isNewline }) {
             let pair = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }

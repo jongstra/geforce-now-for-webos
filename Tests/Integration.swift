@@ -139,6 +139,50 @@ private func scheduler(_ root: URL, _ received: String) throws {
 
 @MainActor private func exercise(_ resources: URL, _ root: URL) async throws {
     try validation()
+    try await TVSession.checkKeyServer(fixture)
+    let pairing = Wizard(testRoot:root)
+    let first = try TVPairing(address:"192.168.1.34",passphrase:"Ab3Xy9")
+    try pairing.rememberConnectedTV(first)
+    pairing.windowClosed()
+    pairing.address = ""
+    pairing.start()
+    pairing.start()
+    try require(pairing.ip == first.address && pairing.code.isEmpty && pairing.canConnect &&
+                pairing.pairingAccesses == [0,1], "Startup should only use preferences")
+    pairing.togglePassphrase()
+    try require(pairing.passphraseVisible && pairing.code == first.passphrase, "Saved passphrase reveal")
+    pairing.togglePassphrase()
+    try require(!pairing.passphraseVisible && pairing.canConnect, "Hiding passphrase lost input")
+    pairing.back()
+    try pairing.rememberConnectedTV(first)
+    try require(pairing.pairingAccesses == [1,1], "Unchanged TV triggered another Keychain request")
+    pairing.togglePassphrase()
+    pairing.changeAddress("192.168.1.35")
+    try require(pairing.code.isEmpty && !pairing.passphraseVisible && !pairing.canConnect,
+                "A new address reused the old passphrase")
+    pairing.loadPairing()
+    try require(pairing.code.isEmpty && !pairing.canConnect, "Wrong TV accepted saved passphrase")
+    pairing.problem = ""
+    let next = try TVPairing(address:"192.168.1.35",passphrase:"Test82")
+    try pairing.rememberConnectedTV(next)
+    pairing.back()
+    try require(pairing.code == next.passphrase && pairing.pairingAccesses == [1,2], "Updated pairing was not saved once")
+    pairing.setRemember(false)
+    try pairing.rememberConnectedTV(first)
+    pairing.windowClosed()
+    pairing.start()
+    try require(!pairing.hasPairing && pairing.ip == first.address && pairing.code.isEmpty &&
+                !pairing.canConnect && pairing.pairingAccesses == [1,2], "IP-only preference failed")
+    pairing.setRemember(true)
+    pairing.loadPairing()
+    try require(!pairing.hasPairing && pairing.code.isEmpty, "Forgotten TV persisted in memory")
+    pairing.problem = ""
+    try pairing.rememberConnectedTV(first)
+    pairing.forgetTV()
+    pairing.windowClosed()
+    pairing.start()
+    try require(pairing.ip.isEmpty && pairing.lastAddress.isEmpty && !pairing.hasPairing &&
+                pairing.code.isEmpty && !pairing.canConnect, "Forget TV left saved details")
     let bad = try TVSession(resources)
     defer { bad.clear() }
     try bad.prepare()
