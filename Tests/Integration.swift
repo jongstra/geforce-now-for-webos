@@ -2,11 +2,48 @@
 #error("Integration tests require isolated TEST implementations.")
 #endif
 import Foundation
+import Darwin
 import LocalAuthentication
 
-private let fm = FileManager.default
+private var fm: FileManager { .default }
 private let token = "ExampleToken08"
 private let fixture = "127.0.0.1"
+
+@MainActor final class MemoryPairing: PairingStore {
+    private var item: TVPairing?
+    private var generation: ino_t = 0
+    private var reads = 0, writes = 0
+    var accesses: [Int] { [reads, writes] }
+    var cancelNextRead = false
+    var onUnlock: (() throws -> Void)?
+
+    func revision() -> PairingRevision? {
+        guard item != nil else { return nil }
+        return PairingRevision(device:1, inode:generation, seconds:0, nanos:0)
+    }
+    func unlock(_ expected: PairingRevision) async throws -> TVPairing {
+        guard revision() == expected, let item else { throw PairingAccess.changed }
+        reads += 1
+        await Task.yield()
+        if cancelNextRead {
+            cancelNextRead = false
+            throw PairingAccess.cancelled
+        }
+        try onUnlock?()
+        return item
+    }
+    func save(_ pair: TVPairing, replacing expected: PairingRevision?) async throws -> PairingRevision {
+        guard revision() == expected else { throw PairingAccess.changed }
+        item = pair
+        generation += 1
+        writes += 1
+        return revision()!
+    }
+    func forget(_ expected: PairingRevision) throws {
+        guard revision() == expected else { throw PairingAccess.changed }
+        item = nil
+    }
+}
 
 private func require(_ condition: Bool, _ why: String) throws {
     guard condition else { throw SetupFailure("Test failed — " + why) }
@@ -32,22 +69,24 @@ private func permissions(_ file: URL) throws -> Int {
         try require(!localAddress(ip), "Invalid or public address accepted")
     }
     try require(validCode("Ab3Xy9") && !validCode("123 45") && !validCode("A11"), "Code validation")
-    let store = PairingStore()
-    try require(try await store.unlock() == nil, "First run should have no saved TV")
+    let store = MemoryPairing()
+    try require(store.revision() == nil, "First run should have no saved TV")
     let first = try TVPairing(address:"192.168.1.34",passphrase:"Ab3Xy9")
-    try store.save(first, replacing:false)
-    try require(try await store.unlock() == first, "Pairing did not round-trip")
+    let initial = try await store.save(first, replacing:nil)
+    try require(try await store.unlock(initial) == first, "Pairing did not round-trip")
     let second = try TVPairing(address:"10.1.1.1",passphrase:"Test82")
-    try expectFailure("Accidental overwrite") { try store.save(second, replacing:false) }
-    try require(try await store.unlock() == first, "A new pairing replaced the first one")
-    try store.save(second, replacing:true)
-    try require(try await store.unlock() == second, "Saved pairing did not update")
+    do {
+        _ = try await store.save(second, replacing:nil)
+        throw SetupFailure("Accidental overwrite")
+    } catch PairingAccess.changed {}
+    try require(try await store.unlock(initial) == first, "A new pairing replaced the first one")
+    let replacement = try await store.save(second, replacing:initial)
+    try require(try await store.unlock(replacement) == second, "Saved pairing did not update")
     try expectFailure("Invalid address") { _ = try TVPairing(address:"1.2.3.4",passphrase:"Ab3Xy9") }
     try expectFailure("Invalid pairing data") { _ = try TVPairing.decode(Data("invalid".utf8)) }
-    try require(try await store.unlock() == second, "Invalid input displaced a saved TV")
-    try store.forget()
-    try store.forget()
-    try require(try await store.unlock() == nil, "Forget did not clear pairing")
+    try require(try await store.unlock(replacement) == second, "Invalid input displaced a saved TV")
+    try store.forget(replacement)
+    try require(store.revision() == nil, "Forget did not clear pairing")
     let parsed = try TVSession.parseRenewalToken("[Info] Set target device : lgc9\r\n" + token + "\n")
     try require(parsed == token, "Unexpected token parsing")
     for raw in ["","Bad token",token+"\n"+token,"token&foo=1",String(repeating:"0",count:4097)] {
@@ -70,9 +109,20 @@ private func scheduler(_ root: URL, _ received: String) throws {
                     "Mock token marker left behind")
     }
     try inactive()
-    try expectFailure("Inactive refresh") { try job.refresh() }
+    try expectFailure("Inactive refresh") { try job.refresh(job.weekly) }
     try expectFailure("Bad enrollment") { try job.enable(token:"Bad token") }
     try inactive()
+    // A prior Keychain item must not be deleted on a failed first request.
+    let marker = job.support.appendingPathComponent("test-marker")
+    try Data().write(to:marker)
+    try expectFailure("Rejected token over existing item") { try job.enable(token:"Bad token") }
+    try require(fm.fileExists(atPath:marker.path), "Removed an unrelated pre-existing item")
+    try fm.removeItem(at:marker)
+    let orphan = root.appendingPathComponent("active")
+    try Data().write(to:orphan)
+    try expectFailure("Replacing a loaded job with missing files") { try job.enable(token:received) }
+    try require(job.loaded && !job.installed, "Disturbed a loaded job")
+    try fm.removeItem(at:orphan)
     let reject = root.appendingPathComponent("reject")
     try Data().write(to:reject)
     try expectFailure("Failed bootstrap") { try job.enable(token:received) }
@@ -80,6 +130,7 @@ private func scheduler(_ root: URL, _ received: String) throws {
     try fm.removeItem(at:reject)
 
     try job.enable(token:received)
+    try require(job.binary.lastPathComponent == "webOS Renewal", "Unexpected helper name")
     try require(job.configured && job.loaded && job.status?.ok == true, "Initial renewal and schedule")
     try require(try permissions(job.support) == 0o700, "Unexpected directory permissions")
     for file in [job.plist, job.state] {
@@ -94,11 +145,21 @@ private func scheduler(_ root: URL, _ received: String) throws {
                 plist?["RunAtLoad"] as? Bool == true &&
                 plist?["StartCalendarInterval"] as? [String:Int] == ["Hour":12,"Minute":15],
                 "Unexpected launch schedule or arguments")
-    try job.enable(token:received)
-    try job.refresh()
+    let first = job.weekly
+    let otherInstaller = Renewal(testRoot:root)
+    try require(otherInstaller.weekly == first, "A new installer did not see the same schedule")
+    try expectFailure("Silent session replacement") { try otherInstaller.enable(token:received) }
+    try otherInstaller.enable(token:received, replacing:first)
+    var sessionReads = 0
+    func readSession() -> String { sessionReads += 1; return received }
+    try expectFailure("Stale approval to replace") { try job.enable(token:readSession(), replacing:first) }
+    try require(sessionReads == 0, "A stale approval accessed the TV")
+    try expectFailure("Stale approval to disable") { try job.disable(first) }
+    try require(job.weekly.isOn && job.weekly == otherInstaller.weekly, "Schedule lost during replacement")
+    try job.refresh(job.weekly)
     try require(job.status?.lastSuccess != nil && job.loaded, "Manual renewal")
-    try job.disable()
-    try job.disable()
+    try job.disable(job.weekly)
+    try job.disable(job.weekly)
     try inactive()
 }
 
@@ -108,43 +169,56 @@ private func scheduler(_ root: URL, _ received: String) throws {
     try require(!wizard.busy && wizard.problem.isEmpty, "Wizard operation failed")
 }
 
-private func macPairingFiles(_ root: URL) throws {
+@MainActor private func macPairingFiles(_ root: URL) async throws {
     let vault = MacUnlock(folder:root.appendingPathComponent("Mac storage"))
     let record = vault.folder.appendingPathComponent("TVPairing.v1")
     let first = Data("synthetic record".utf8), second = Data("replacement".utf8)
-    try require(try vault.read() == nil, "Empty folder had a Mac pairing")
-    try vault.write(first, replacing:false)
+    func rejectChange(_ operation: () throws -> Void) throws {
+        do { try operation() }
+        catch PairingAccess.changed { return }
+        throw SetupFailure("Changed a pairing without approval for that revision")
+    }
+    try require(try vault.revision() == nil, "Empty folder had a Mac pairing")
+    let original = try vault.write(first, replacing:nil)
     try require(try permissions(vault.folder) == 0o700 && permissions(record) == 0o600, "Mac pairing permissions")
-    try expectFailure("First save over an existing Mac pairing") { try vault.write(second, replacing:false) }
-    try require(try vault.read() == first, "Could not read the Mac pairing file")
-    try vault.write(second)
-    try require(try vault.read() == second && fm.contentsOfDirectory(atPath:vault.folder.path).count == 1,
+    try rejectChange { try vault.write(second, replacing:nil) }
+    try require(try vault.read(original) == first, "Could not read the Mac pairing file")
+    let peer = open(vault.folder.path, O_DIRECTORY | O_RDONLY)
+    try require(peer >= 0 && flock(peer, LOCK_EX | LOCK_NB) == 0, "Test lock failed")
+    try rejectChange { try vault.write(second, replacing:original) }
+    try rejectChange { try vault.forget(original) }
+    close(peer)
+    let fresh = try vault.write(second, replacing:original)
+    try rejectChange { try vault.write(first, replacing:original) }
+    try rejectChange { try vault.forget(original) }
+    try rejectChange { _ = try vault.read(original) }
+    try require(try vault.read(fresh) == second && fm.contentsOfDirectory(atPath:vault.folder.path).count == 1,
                 "Atomic replacement left an old copy")
     try fm.setAttributes([.posixPermissions:0o644], ofItemAtPath:record.path)
-    try expectFailure("Insecure file permissions") { _ = try vault.read() }
-    try vault.forget()
-    try vault.forget()
-    try require(try vault.read() == nil, "Mac pairing was not deleted")
+    try expectFailure("Insecure file permissions") { _ = try vault.read(fresh) }
+    try fm.setAttributes([.posixPermissions:0o600], ofItemAtPath:record.path)
+    try vault.forget(fresh)
+    try require(try vault.revision() == nil, "Mac pairing was not deleted")
     let other = root.appendingPathComponent("stand-in")
     try first.write(to:other)
     try fm.createSymbolicLink(at:record, withDestinationURL:other)
-    try expectFailure("Linked record") { _ = try vault.read() }
-    try vault.write(second)
+    try expectFailure("Linked record") { _ = try vault.revision() }
+    try expectFailure("Replace through link") { try vault.write(second, replacing:nil) }
     try require(try Data(contentsOf:other) == first, "Write followed a file link")
+    try fm.removeItem(at:record)
     let linked = MacUnlock(folder:root.appendingPathComponent("link"))
     try fm.createSymbolicLink(at:linked.folder, withDestinationURL:vault.folder)
-    try expectFailure("Linked folder") { try linked.write(first) }
-    try expectFailure("Delete through folder link") { try linked.forget() }
-    try require(try vault.read() == second, "Linked folder changed stored pairing")
-    try vault.forget()
+    try expectFailure("Linked folder") { try linked.write(first, replacing:nil) }
+    try expectFailure("Delete through folder link") { try linked.forget(fresh) }
+    try require(try vault.revision() == nil, "Linked folder changed stored pairing")
 
     // Optional real hardware check. A successful silent read is a failure.
     // No interactive prompts, login Keychain items or real credentials.
     if ProcessInfo.processInfo.environment["GFN_TEST_SECURE_ENCLAVE"] == "1" {
         let pair = try TVPairing(address:"192.168.1.34", passphrase:"Ab3Xy9")
-        try vault.save(pair, replacing:false)
-        defer { try? vault.forget() }
-        guard let data = try vault.read() else { throw SetupFailure("No test record") }
+        let revision = try await vault.save(pair, replacing:nil)
+        defer { try? vault.forget(revision) }
+        let data = try vault.read(revision)
         try require(data.range(of:Data(pair.passphrase.utf8)) == nil && data.range(of:Data(pair.address.utf8)) == nil,
                     "Mac pairing contained plaintext")
         let context = LAContext()
@@ -166,7 +240,7 @@ private func macPairingFiles(_ root: URL) throws {
     let suite = "local.gfnc9.tests." + UUID().uuidString
     guard let defaults = UserDefaults(suiteName:suite) else { throw SetupFailure("No test preferences") }
     defer { defaults.removePersistentDomain(forName:suite) }
-    let store = PairingStore()
+    let store = MemoryPairing()
     func launch() -> Wizard {
         let next = Wizard(testRoot:root, defaults:defaults, pairing:store)
         next.start()
@@ -181,7 +255,7 @@ private func macPairingFiles(_ root: URL) throws {
     for icon in LauncherIcon.allCases {
         try require(LauncherIcon.preferred(icon.rawValue) == icon, "Lost saved icon " + icon.title)
     }
-    try require(wizard.pairingAccesses == [0,0] && !wizard.canConnect && !wizard.hasPairing,
+    try require(store.accesses == [0,0] && !wizard.canConnect && !wizard.hasPairing,
                 "First launch requested a passphrase")
     // An upgrade from a Keychain-only build retains just the address.
     wizard.windowClosed()
@@ -191,9 +265,9 @@ private func macPairingFiles(_ root: URL) throws {
     wizard = launch()
     await wizard.unlockWithMac()
     try require(wizard.ip == first.address && !wizard.showUnlock && wizard.connectLabel == "Connect and save" &&
-                wizard.code.isEmpty && wizard.pairingAccesses == [0,0], "Old IP hint treated as a saved code")
-    try wizard.rememberConnectedTV(first)
-    try require(wizard.macPairingReady && wizard.pairingAccesses == [0,1], "Did not save a verified pairing once")
+                wizard.code.isEmpty && store.accesses == [0,0], "Old IP hint treated as a saved code")
+    try await wizard.rememberConnectedTV(first)
+    try require(wizard.macPairingReady && store.accesses == [0,1], "Did not save a verified pairing once")
     try require(defaults.string(forKey:"macUnlockTVAddress") == first.address &&
                 defaults.string(forKey:"lastTVAddress") == first.address &&
                 !(defaults.persistentDomain(forName:suite)?.description.contains(first.passphrase) ?? false),
@@ -202,7 +276,7 @@ private func macPairingFiles(_ root: URL) throws {
     wizard = launch()
     wizard.start()
     wizard.updateStatus()
-    try require(wizard.showUnlock && wizard.ip == first.address && wizard.pairingAccesses == [0,1] &&
+    try require(wizard.showUnlock && wizard.ip == first.address && store.accesses == [0,1] &&
                 wizard.code.isEmpty && !wizard.canConnect, "A saved Mac pairing prompted at launch")
 
     wizard.editPassphrase()
@@ -210,22 +284,22 @@ private func macPairingFiles(_ root: URL) throws {
     await wizard.unlockWithMac()
     try require(wizard.manualOverride && wizard.canConnect && wizard.connectLabel == "Connect once" &&
                 wizard.code == fresh.passphrase, "A manual code was replaced or would be saved implicitly")
-    try wizard.rememberConnectedTV(fresh, once:true)
+    try await wizard.rememberConnectedTV(fresh, once:true)
     wizard.code = ""
     wizard.useSavedTV()
-    try require(wizard.showUnlock && wizard.pairingAccesses == [0,1], "Manual entry accessed storage")
+    try require(wizard.showUnlock && store.accesses == [0,1], "Manual entry accessed storage")
 
-    wizard.cancelNextUnlock()
+    store.cancelNextRead = true
     await wizard.unlockWithMac()
     wizard.start()
     wizard.updateStatus()
-    try require(wizard.showUnlock && wizard.pairingAccesses == [1,1] && wizard.problem.isEmpty &&
+    try require(wizard.showUnlock && store.accesses == [1,1] && wizard.problem.isEmpty &&
                 !wizard.busy, "Cancelling retried or lost the saved TV")
     let duplicate = Task { @MainActor [wizard] in await wizard.unlockWithMac() }
     await wizard.unlockWithMac()
     await duplicate.value
     try require(wizard.usingSavedPassphrase && wizard.code == first.passphrase &&
-                wizard.pairingAccesses == [2,1] && wizard.canConnect && !wizard.passphraseVisible,
+                store.accesses == [2,1] && wizard.canConnect && !wizard.passphraseVisible,
                 "Unlock did not use exactly one authentication")
     wizard.togglePassphrase()
     try require(wizard.passphraseVisible && wizard.code == first.passphrase, "Saved passphrase reveal")
@@ -233,35 +307,39 @@ private func macPairingFiles(_ root: URL) throws {
     try require(!wizard.passphraseVisible && wizard.code.isEmpty && !wizard.canConnect, "Edit exposed the code")
     wizard.useSavedTV()
     wizard.back()
-    try wizard.rememberConnectedTV(first)
-    try require(wizard.code == first.passphrase && wizard.pairingAccesses == [2,1],
+    try await wizard.rememberConnectedTV(first)
+    try require(wizard.code == first.passphrase && store.accesses == [2,1],
                 "Editing, Back or retry triggered another prompt")
     wizard.togglePassphrase()
     wizard.changeAddress(other.address)
     await wizard.unlockWithMac()
     try require(wizard.code.isEmpty && !wizard.passphraseVisible && !wizard.canConnect &&
-                wizard.pairingAccesses == [2,1], "A different address got the old passphrase")
+                store.accesses == [2,1], "A different address got the old passphrase")
     wizard.code = other.passphrase
     try require(wizard.manualOverride && wizard.connectLabel == "Connect once", "New TV would replace a pairing")
-    try wizard.rememberConnectedTV(other, once:true)
+    try await wizard.rememberConnectedTV(other, once:true)
     wizard.code = ""
     wizard.changeAddress(first.address)
-    try require(wizard.code == first.passphrase && wizard.pairingAccesses == [2,1], "One-time TV changed storage")
+    try require(wizard.code == first.passphrase && store.accesses == [2,1], "One-time TV changed storage")
     wizard.togglePassphrase()
     wizard.lockMacPairing()
     wizard.back()
     try require(wizard.showUnlock && !wizard.passphraseVisible && wizard.code.isEmpty &&
                 !wizard.canConnect && !wizard.macPairingReady, "Lock retained the unlocked pairing")
     await wizard.unlockWithMac()
-    try require(wizard.pairingAccesses == [3,1] && wizard.code == first.passphrase, "Relock did not require a new prompt")
+    try require(store.accesses == [3,1] && wizard.code == first.passphrase, "Relock did not require a new prompt")
     wizard.editPassphrase()
     wizard.code = fresh.passphrase
-    try wizard.rememberConnectedTV(fresh)
+    do {
+        try await wizard.rememberConnectedTV(fresh)
+        throw SetupFailure("No explicit confirmation before replacement")
+    } catch PairingAccess.changed {}
+    try await wizard.rememberConnectedTV(fresh, replacing:wizard.pairingRevision)
     wizard.windowClosed()
     try require(wizard.code.isEmpty && !wizard.usingSavedPassphrase, "Closing kept the passphrase")
     wizard.start()
     await wizard.unlockWithMac()
-    try require(wizard.pairingAccesses == [4,2] && wizard.code == fresh.passphrase, "Explicit replacement failed")
+    try require(store.accesses == [4,2] && wizard.code == fresh.passphrase, "Explicit replacement failed")
 
     // A Mac without device authentication can still install manually.
     wizard.windowClosed()
@@ -270,12 +348,12 @@ private func macPairingFiles(_ root: URL) throws {
     await wizard.unlockWithMac()
     try require(!wizard.showUnlock && !wizard.canRemember && wizard.connectLabel == "Connect",
                 "Mac unlock unavailable but still offered")
-    try wizard.rememberConnectedTV(first)
+    try await wizard.rememberConnectedTV(first)
     wizard.windowClosed()
     wizard.macAvailable = true
     wizard.start()
     await wizard.unlockWithMac()
-    try require(wizard.pairingAccesses == [5,2] && wizard.code == fresh.passphrase,
+    try require(store.accesses == [5,2] && wizard.code == fresh.passphrase,
                 "Manual fallback changed the existing pairing")
 
     // Check the address against the one inside the encrypted record.
@@ -295,24 +373,65 @@ private func macPairingFiles(_ root: URL) throws {
     try require(wizard.code == fresh.passphrase && wizard.ip == first.address, "Failed to recover the saved IP")
 
     wizard.setRemember(false)
-    try require(wizard.code.isEmpty && !wizard.hasPairing && !wizard.canRemember, "Opt-out retained a passphrase")
-    try wizard.rememberConnectedTV(other)
+    try require(wizard.code.isEmpty && wizard.hasPairing && !wizard.canRemember, "Opt-out removed a shared code")
+    try await wizard.rememberConnectedTV(other)
     wizard.windowClosed()
     wizard = launch()
-    try require(!wizard.remember && !wizard.canRemember && !wizard.hasPairing && wizard.ip == other.address &&
+    try require(!wizard.remember && !wizard.canRemember && wizard.hasPairing && wizard.ip == other.address &&
                 !wizard.canConnect && wizard.connectLabel == "Connect", "Opt-out did not survive a fresh launch")
     wizard.setRemember(true)
-    try wizard.rememberConnectedTV(other)
+    try require(wizard.showUnlock && wizard.ip == first.address, "Opt-out changed the shared TV")
+    wizard.changeAddress(other.address)
+    wizard.code = other.passphrase
+    try await wizard.rememberConnectedTV(other, replacing:wizard.pairingRevision)
     wizard.windowClosed()
     wizard = launch()
     try require(wizard.remember && wizard.showUnlock && wizard.ip == other.address, "Re-enabling did not persist")
-    try wizard.removeTestPairing()
+    try store.forget(store.revision()!)
     await wizard.unlockWithMac()
     try require(!wizard.hasPairing && !wizard.problem.isEmpty && wizard.ip == other.address && wizard.code.isEmpty,
                 "Missing file left a false saved state")
     wizard.problem = ""
-    try wizard.rememberConnectedTV(first)
-    wizard.forgetTV()
+    try await wizard.rememberConnectedTV(first)
+    // A second installer can change the record while a confirmation is open.
+    let oldApproval = wizard.pairingRevision!
+    let elsewhere = try await store.save(other, replacing:oldApproval)
+    defaults.set(other.address, forKey:"macUnlockTVAddress")
+    do {
+        try await wizard.rememberConnectedTV(fresh, replacing:oldApproval)
+        throw SetupFailure("A stale approval replaced another installer's pairing")
+    } catch PairingAccess.changed {}
+    wizard.forgetTV(oldApproval)
+    try require(store.revision() == elsewhere && wizard.showUnlock && wizard.ip == other.address &&
+                !wizard.problem.isEmpty && wizard.code.isEmpty, "A stale confirmation removed a newer pairing")
+    wizard.problem = ""
+    // Also reject changes made while macOS was authenticating.
+    store.onUnlock = { try store.forget(elsewhere) }
+    await wizard.unlockWithMac()
+    store.onUnlock = nil
+    try require(!wizard.hasPairing && wizard.code.isEmpty && !wizard.problem.isEmpty,
+                "Unlock filled a code removed by the other installer")
+    wizard.problem = ""
+    _ = try await store.save(first, replacing:nil)
+    defaults.set(first.address, forKey:"macUnlockTVAddress")
+    wizard.refreshPairing()
+    try require(wizard.showUnlock && wizard.ip == first.address, "Missed a new shared TV on focus")
+    await wizard.unlockWithMac()
+    _ = try await store.save(fresh, replacing:store.revision())
+    wizard.refreshPairing()
+    try require(wizard.showUnlock && wizard.code.isEmpty, "Stale passphrase remained after a change")
+    // Disabling or re-enabling saving must not lose a manually typed code.
+    wizard.editPassphrase()
+    wizard.code = first.passphrase
+    wizard.setRemember(false)
+    wizard.setRemember(true)
+    try require(wizard.code == first.passphrase && wizard.manualOverride && wizard.connectLabel == "Connect once",
+                "Changing the preference discarded a manual code or allowed implicit replacement")
+    wizard.connect(replacing:oldApproval)
+    try require(!wizard.busy && !wizard.problem.isEmpty && wizard.code == first.passphrase,
+                "An out-of-date replacement confirmation started a TV connection")
+    wizard.problem = ""
+    wizard.forgetTV(wizard.pairingRevision)
     wizard.windowClosed()
     wizard = launch()
     try require(wizard.ip.isEmpty && wizard.lastAddress.isEmpty && !wizard.hasPairing && wizard.code.isEmpty,
@@ -354,12 +473,12 @@ private func macPairingFiles(_ root: URL) throws {
     try require(wizard.weekly.isOn && wizard.weekly.needsAttention && !wizard.shouldEnroll,
                 "Failed request confused with a disabled schedule")
     let before = try events()
-    wizard.manage(disable:false)
+    wizard.manage(.renew, expected:wizard.weekly)
     try await waitForIdle(wizard)
     try require(try events() == before && !wizard.weekly.needsAttention && wizard.session === session,
                 "Renew now should reuse the Mac session without contacting the TV")
 
-    wizard.manage(disable:true)
+    wizard.manage(.remove, expected:wizard.weekly)
     try await waitForIdle(wizard)
     try require(!wizard.weekly.hasSetup && !wizard.shouldEnroll && wizard.session === session,
                 "Removing renewal in review changed the TV pairing or selected enrollment")
@@ -368,7 +487,7 @@ private func macPairingFiles(_ root: URL) throws {
     wizard.updateStatus()
     try require(wizard.weekly.hasSetup && !wizard.weekly.isOn && wizard.weekly.needsAttention &&
                 !wizard.shouldEnroll, "Unloaded schedule should offer opt-in recovery")
-    try job.enable(token:token)
+    try job.enable(token:token, replacing:job.weekly)
     wizard.updateStatus()
     wizard.replaceWeeklySession()
     wizard.replaceWeeklySession()
@@ -405,7 +524,7 @@ private func macPairingFiles(_ root: URL) throws {
     try require(try events().dropFirst(previous.count) == "Simulated token request\n" &&
                 wizard.weekly.isOn && wizard.stage == .pair && !wizard.shouldEnroll &&
                 !fm.fileExists(atPath:retry.base.path), "Restore should leave the TV app alone")
-    try job.disable()
+    try job.disable(job.weekly)
 }
 
 @MainActor private func doneScreen(_ session: TVSession, _ root: URL) async throws {
@@ -429,7 +548,7 @@ private func macPairingFiles(_ root: URL) throws {
     try require(wizard.stage == .done && wizard.opened && wizard.weekly.isOn && wizard.session == nil,
                 "Done screen renewal did not complete")
     try require(!fm.fileExists(atPath:session.base.path), "Renewal retained pairing files")
-    wizard.manage(disable:true)
+    wizard.manage(.remove, expected:wizard.weekly)
     try await waitForIdle(wizard)
     try require(!wizard.weekly.hasSetup, "Turning off renewal from Done failed")
     let stale = try TVSession(session.resources)
@@ -443,7 +562,7 @@ private func macPairingFiles(_ root: URL) throws {
 
 @MainActor private func exercise(_ resources: URL, _ root: URL) async throws {
     try await validation()
-    try macPairingFiles(root)
+    try await macPairingFiles(root)
     try await macPairing(root)
     try await TVSession.checkKeyServer(fixture)
     let bad = try TVSession(resources)

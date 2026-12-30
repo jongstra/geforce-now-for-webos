@@ -189,7 +189,7 @@ private func renew(_ token: Data) async throws {
 }
 
 @main
-private struct GFNRefresh {
+private struct WebOSRenewal {
     static func main() async {
         umask(0o077)
         guard CommandLine.arguments.count == 2,

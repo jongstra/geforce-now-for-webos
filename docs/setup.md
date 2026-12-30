@@ -64,6 +64,10 @@ If the TV can read its LG session, GFN requests an extension silently every full
 
 **Already on?** Just click **Install and open**. Updates keep your schedule. Starting with GFN Installer 1.4.10, the review screen shows the status and last successful renewal. In earlier versions, leave **Refresh weekly renewal from this Mac** unchecked to keep your current setup.
 
+GFN Installer 1.4.16 and later can share one weekly backup with other compatible installers on your Mac. It renews Developer Mode for every sideloaded app on the selected TV. Changing the saved pairing leaves the backup on its original TV. Switching windows refreshes the status.
+
+New setups use **webOS Renewal**. If your Mac already runs **GFNRefresh**, the installer keeps that helper and its schedule. Only one helper is needed. Use GFN Installer 1.4.17 or later to manage **webOS Renewal**.
+
 **First time or inactive?** Select **Enable weekly Mac renewal** or **Restore weekly Mac renewal**. You can also do this on the Done screen for ten minutes after connecting. To set it up without reinstalling, connect with **Key Server** on, select weekly renewal, leave old-app removal unchecked and click **Renew only**.
 
 The Mac asks LG for an extension when you enable renewal. After success, a background helper checks at login and daily at 12:15 local time. It requests another extension after seven days and retries on later checks if needed. One macOS user can manage one TV.
@@ -73,8 +77,8 @@ After setup, the TV and Mac do not need to be on at the same time. Close the ins
 In GFN Installer 1.4.10 or later, choose **Manage** next to the weekly status.
 
 - **Renew now** requests an extension using the Mac’s saved LG session.
-- **Use connected TV…** appears after connecting. Use it to switch TVs or replace the saved LG session after signing in again.
-- **Turn off…** asks before removing the Mac schedule, helper and renewal token. The saved TV pairing and **Renew on launch** setting stay unchanged.
+- **Use this TV…** appears after connecting. Confirm to switch the shared backup to this TV or replace its LG session after signing in again. Older versions call this **Use connected TV…**.
+- **Turn off…** asks before removing the shared Mac schedule, helper and renewal token for all installers. The saved TV pairing and **Renew on launch** setting stay unchanged.
 
 The helper contacts LG directly using the [webOS Dev Manager approach](https://github.com/webosbrew/dev-manager-desktop/blob/v1.99.22/src/app/info/renew-script/renew-script.sh.ts). LG can change the service.
 
@@ -106,12 +110,17 @@ GFN Installer remembers the TV address in Mac preferences. **Remember passphrase
 
 Mac unlock keeps an encrypted file at `~/Library/Application Support/GFN Installer/TVPairing.v1` using this Mac’s [Secure Enclave](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave). On a different Mac, set it up again. When Mac unlock is unavailable you can still connect manually.
 
-**Upgrading to installer 1.4.14** — Existing Mac unlock pairings work as before. If you only used Keychain, enter the TV code once to set up Mac unlock. The installer no longer reads, updates or deletes old Keychain entries named **GFN Installer — TV pairing** or **GFN C9 Installer — TV pairing**.
+**Upgrading from Keychain** — If you only used Keychain, enter the TV code once to set up Mac unlock. The installer leaves the old **GFN Installer — TV pairing** and **GFN C9 Installer — TV pairing** entries untouched.
 
 ### Changing or removing a saved code
 
-- **Enter code** or **Edit** lets you type a code. **Connect once** keeps the saved pairing. **Connect and save** replaces it after successful verification.
-- Uncheck **Remember passphrase with Mac unlock** to remove the encrypted code and keep the IP. **Forget TV** also removes the IP. Neither changes weekly renewal.
+Compatible installers on this Mac can use one saved TV. In GFN Installer 1.4.15 and later you have three choices.
+
+- Use **Enter code** or **Edit** and choose **Connect once** to keep the shared pairing. To change it for all compatible installers, choose **Replace and connect…** and confirm. The TV must accept the new code first.
+- Uncheck **Remember passphrase with Mac unlock** to stop using the pairing in GFN. The shared code stays saved.
+- Choose **Forget TV…** and confirm to remove the shared code and GFN’s address. Weekly renewal stays unchanged.
+
+In Installer 1.4.14, **Connect and save** can replace an existing pairing and turning off **Remember** asks to remove the saved code for everyone using it.
 
 ### Other data
 

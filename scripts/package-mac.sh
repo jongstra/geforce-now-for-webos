@@ -8,7 +8,7 @@ stage="$(mktemp -d .package.XXXXXXXX)"
 trap 'rm -rf -- "$stage"' EXIT
 
 codesign --verify --deep --strict "$app"
-for exe in "$app"/Contents/{MacOS/C9Setup,Helpers/GFNRefresh}; do
+for exe in "$app/Contents/MacOS/C9Setup" "$app/Contents/Helpers/webOS Renewal"; do
     if LC_ALL=C grep -aqF -e '/Users/' -e '/var/folders/' "$exe"; then
         echo "Local paths found in $exe. Build with a system-wide Node installation." >&2
         exit 1

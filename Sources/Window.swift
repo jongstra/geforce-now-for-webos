@@ -22,42 +22,45 @@ enum Step { case pair, review, done }
     @Published var passphraseVisible = false
     @Published private(set) var lastAddress: String
     @Published private var savedAddress: String
-    @Published private(set) var hasPairing = false
+    @Published private(set) var pairingRevision: PairingRevision?
+    @Published private var storageUnavailable = false
+    var hasPairing: Bool { pairingRevision != nil }
     @Published private var enteringCode = false
     let schedule: Renewal
     private let installerDefaults: UserDefaults?
-    private let pairing: PairingStore
+    private let pairing: any PairingStore
     private var remembered: TVPairing?
     private var pairingRequest: UUID?
     private var initialized = false
 
-    private init(schedule: Renewal, defaults: UserDefaults?, pairing: PairingStore) {
+    private init(schedule: Renewal, defaults: UserDefaults?, pairing: any PairingStore) {
         self.schedule = schedule
         self.installerDefaults = defaults
         self.pairing = pairing
         artwork = LauncherIcon.preferred(defaults?.string(forKey:"launcherIconV2"))
         remember = defaults?.object(forKey:"rememberPairing") as? Bool ?? true
         lastAddress = defaults?.string(forKey:"lastTVAddress") ?? ""
-        savedAddress = defaults?.string(forKey:"macUnlockTVAddress") ?? ""
+        savedAddress = ""
     }
 
     #if TEST
     convenience init(testRoot: URL = FileManager.default.temporaryDirectory, defaults: UserDefaults? = nil,
-                     pairing: PairingStore? = nil) {
-        self.init(schedule:Renewal(testRoot:testRoot), defaults:defaults, pairing:pairing ?? PairingStore())
+                     pairing: (any PairingStore)? = nil) {
+        self.init(schedule:Renewal(testRoot:testRoot), defaults:defaults, pairing:pairing ?? MemoryPairing())
     }
     var macAvailable = true
-    var pairingAccesses: [Int] { [pairing.reads, pairing.writes] }
-    func cancelNextUnlock() { pairing.cancelNextRead = true }
-    func removeTestPairing() throws { try pairing.forget() }
     #else
-    convenience init() { self.init(schedule:Renewal(), defaults:.standard, pairing:PairingStore()) }
+    convenience init() {
+        let folder = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/GFN Installer", isDirectory:true)
+        self.init(schedule:Renewal(), defaults:.standard, pairing:MacUnlock(folder:folder))
+    }
     let macAvailable = MacUnlock.available
     #endif
 
     // Keep the 1.4.12+ Mac unlock record and address hint. An address alone
     // never means we have a passphrase or permission to retrieve one.
-    var canRemember: Bool { remember && macAvailable }
+    var canRemember: Bool { remember && macAvailable && !storageUnavailable }
     var canUseSaved: Bool { canRemember && hasPairing && ip == savedAddress }
     var macPairingReady: Bool { canUseSaved && remembered?.address == ip }
     var usingSavedPassphrase: Bool {
@@ -74,10 +77,11 @@ enum Step { case pair, review, done }
     }
     var pairingHelp: String {
         if !macAvailable { return "Mac unlock is unavailable. Enter the TV code to connect without saving it. Any saved pairing stays unchanged." }
-        if !remember { return "This Mac remembers only the TV address. Enter the six characters from Developer Mode each time." }
+        if !remember { return "GFN remembers only the TV address. Any shared passphrase stays saved until you choose Forget TV." }
+        if storageUnavailable { return "Can’t access Mac unlock. Enter the TV code to connect once." }
         if showUnlock { return "Use Touch ID or your Mac password to fill the saved code. Choose Enter code to connect manually." }
         if usingSavedPassphrase { return "Your TV passphrase stays unlocked until you lock it or close this window." }
-        if manualOverride { return "Connect once keeps the saved pairing. Connect and save replaces it after a successful connection." }
+        if manualOverride { return "Connect once keeps the saved TV. Replacing it updates all installers using this pairing after the TV accepts the code." }
         if canUseSaved { return "Enter the six characters from Developer Mode or choose Use saved TV." }
         if hasPairing { return "The saved pairing belongs to another TV address. Enter this TV’s code to connect." }
         return "Enter the six characters from Developer Mode. Next time, use Touch ID or your Mac password."
@@ -89,19 +93,24 @@ enum Step { case pair, review, done }
         else { installerDefaults?.set(value, forKey:"lastTVAddress") }
     }
     private func savePairingAddress(_ value: String) {
-        hasPairing = !value.isEmpty
         savedAddress = value
         if value.isEmpty { installerDefaults?.removeObject(forKey:"macUnlockTVAddress") }
         else { installerDefaults?.set(value, forKey:"macUnlockTVAddress") }
     }
-    func rememberConnectedTV(_ pair: TVPairing, once: Bool = false) throws {
+    func rememberConnectedTV(_ pair: TVPairing, once: Bool = false,
+                             replacing expected: PairingRevision? = nil) async throws {
         if once { return }
         saveAddress(pair.address)
         guard canRemember else { return }
-        if remembered != pair {
-            try pairing.save(pair, replacing:hasPairing)
-            remembered = pair
+        if remembered == pair {
+            guard try pairing.revision() == pairingRevision else { throw PairingAccess.changed }
+            return
         }
+        // A nil approval permits only a first save, even if a different
+        // installer wrote a new code during the TV connection.
+        guard expected == pairingRevision else { throw PairingAccess.changed }
+        pairingRevision = try await pairing.save(pair, replacing:expected)
+        remembered = pair
         savePairingAddress(pair.address)
     }
     private func fill(_ saved: TVPairing) {
@@ -118,7 +127,7 @@ enum Step { case pair, review, done }
         code = saved.passphrase
     }
     func unlockWithMac() async {
-        guard !closed, !busy, stage == .pair, showUnlock else { return }
+        guard !closed, !busy, stage == .pair, showUnlock, let expected = pairingRevision else { return }
         let request = UUID()
         pairingRequest = request
         status = "Waiting for Mac unlock…"
@@ -130,14 +139,12 @@ enum Step { case pair, review, done }
             }
         }
         do {
-            let result = try await pairing.unlock()
+            let saved = try await pairing.unlock(expected)
             guard pairingRequest == request, !Task.isCancelled, !closed, stage == .pair, showUnlock else { return }
-            guard let saved = result else {
-                savePairingAddress("")
-                problem = "No saved TV code found. Enter the code shown in Developer Mode."
-                return
-            }
+            guard try pairing.revision() == expected else { throw PairingAccess.changed }
             fill(saved)
+        } catch PairingAccess.changed {
+            if pairingRequest == request { pairingChanged() }
         } catch PairingAccess.cancelled {
             // Leave the code locked. A new click is required to try again.
         } catch {
@@ -171,11 +178,37 @@ enum Step { case pair, review, done }
         guard !initialized else { return }
         initialized = true
         updateStatus()
-        hasPairing = pairing.hasRecord
-        if !localAddress(savedAddress) { savedAddress = "" }
-        // A missing hint can be recovered from the record after authentication.
-        if canRemember && hasPairing { address = savedAddress }
-        else if localAddress(lastAddress) { address = lastAddress }
+        address = localAddress(lastAddress) ? lastAddress : ""
+        refreshPairing(force:true)
+    }
+    // Check metadata only. Discard a previously unlocked code if another
+    // installer replaced or removed it while this window was in the background.
+    func refreshPairing(force: Bool = false) {
+        guard !closed, force || (!busy && stage == .pair) else { return }
+        do {
+            let current = try pairing.revision()
+            guard force || storageUnavailable || current != pairingRevision else { return }
+            storageUnavailable = false
+            pairingRevision = current
+            let hint = installerDefaults?.string(forKey:"macUnlockTVAddress") ?? ""
+            savedAddress = current != nil && localAddress(hint) ? hint : ""
+        } catch {
+            storageUnavailable = true
+            pairingRevision = nil
+            savedAddress = ""
+        }
+        let keepManual = !code.isEmpty && (remembered == nil || enteringCode)
+        remembered = nil
+        passphraseVisible = false
+        if !keepManual {
+            enteringCode = false
+            code = ""
+            if canRemember && hasPairing { address = savedAddress }
+        }
+    }
+    private func pairingChanged() {
+        refreshPairing(force:true)
+        problem = "The shared pairing changed. Check the TV address and try again."
     }
     func changeAddress(_ value: String) {
         let wasFilled = usingSavedPassphrase
@@ -185,35 +218,39 @@ enum Step { case pair, review, done }
         if wasFilled && remembered?.address != ip { code = "" }
         if canUseSaved, code.isEmpty, let remembered, remembered.address == ip { fill(remembered) }
     }
-    private func removeSavedCode() throws {
-        if hasPairing { try pairing.forget() }
-        if usingSavedPassphrase { code = "" }
-        remembered = nil
-        enteringCode = false
-        passphraseVisible = false
-        savePairingAddress("")
-    }
-    func forgetTV() {
+    func forgetTV(_ expected: PairingRevision? = nil) {
         guard !busy else { return }
         do {
-            try removeSavedCode()
+            guard expected == pairingRevision else { throw PairingAccess.changed }
+            if let expected {
+                try pairing.forget(expected)
+                pairingRevision = nil
+                savePairingAddress("")
+            }
+            remembered = nil
+            enteringCode = false
+            passphraseVisible = false
             saveAddress("")
             address = ""
             code = ""
+        } catch PairingAccess.changed {
+            pairingChanged()
         } catch { problem = error.localizedDescription }
     }
     func setRemember(_ value: Bool) {
         guard !busy, value != remember else { return }
-        if !value {
-            do { try removeSavedCode() }
-            catch { problem = error.localizedDescription; return }
-        }
+        if usingSavedPassphrase { code = "" }
+        remembered = nil
+        enteringCode = false
+        passphraseVisible = false
         remember = value
         installerDefaults?.set(value, forKey:"rememberPairing")
+        if value { refreshPairing(force:true) }
     }
     func back() {
         guard !busy else { return }
         reset()
+        refreshPairing()
         if canUseSaved, let remembered { fill(remembered) }
     }
 
@@ -222,16 +259,22 @@ enum Step { case pair, review, done }
     var shouldEnroll: Bool { enableOnInstall && !weekly.isOn }
     func updateStatus() {
         let current = schedule.weekly
-        if current.isOn || current.hasSetup != weekly.hasSetup { enableOnInstall = false }
+        if current.isOn || current != weekly { enableOnInstall = false }
         weekly = current
     }
-    func manage(disable: Bool) {
-        guard !busy, disable ? weekly.hasSetup : weekly.isOn else { return }
+    func manage(_ action: RenewalAction, expected: WeeklyRenewal) {
+        guard !busy, expected == weekly else { return }
+        if action == .replace {
+            replaceWeeklySession()
+            return
+        }
+        let disable = action == .remove
+        guard disable ? weekly.hasSetup : weekly.isOn else { return }
         let scheduler = schedule
         status = disable ? "Removing the schedule and Keychain entry…" : "Requesting an extension from LG…"
         DispatchQueue.global(qos:.userInitiated).async {
             do {
-                if disable { try scheduler.disable() } else { try scheduler.refresh() }
+                if disable { try scheduler.disable(expected) } else { try scheduler.refresh(expected) }
             } catch {
                 DispatchQueue.main.async { self.problem = error.localizedDescription }
             }
@@ -264,6 +307,7 @@ enum Step { case pair, review, done }
         clearSession()
         if stage == .review {
             reset()
+            refreshPairing()
             problem = "The connection closed after 10 minutes. Turn Key Server back on and connect again."
         }
     }
@@ -301,8 +345,12 @@ enum Step { case pair, review, done }
         status = ""
         stage = .pair
     }
-    func connect(updateSaved: Bool = false) {
+    func connect(replacing expected: PairingRevision? = nil) {
         guard !busy, stage == .pair, canConnect else { return }
+        if expected != nil && (!manualOverride || expected != pairingRevision) {
+            pairingChanged()
+            return
+        }
         passphraseVisible = false
         let host = ip
         status = "Checking Key Server…"
@@ -311,16 +359,22 @@ enum Step { case pair, review, done }
                 try await TVSession.checkKeyServer(host)
                 self.status = ""
                 guard !self.closed, self.ip == host, self.stage == .pair else { return }
-                self.pairWithTV(updateSaved:updateSaved)
+                try self.pairWithTV(replacing:expected)
+            } catch PairingAccess.changed {
+                self.status = ""
+                self.pairingChanged()
             } catch {
                 self.status = ""
                 self.problem = error.localizedDescription
             }
         }
     }
-    private func pairWithTV(updateSaved: Bool) {
-        let once = manualOverride && !updateSaved
+    private func pairWithTV(replacing expected: PairingRevision?) throws {
+        let once = manualOverride && expected == nil
         guard validCode(code) else { return }
+        if canRemember && !once {
+            guard try pairing.revision() == pairingRevision else { throw PairingAccess.changed }
+        }
         let host = ip, pass = code, resources = Bundle.main.resourceURL!
         code = ""
         status = "Checking the installer files…"
@@ -332,10 +386,19 @@ enum Step { case pair, review, done }
                 let info = try active.pair(address: host, code: pass)
                 let deadline = ContinuousClock.now.advanced(by:.seconds(600))
                 let old = active.originalInstalled()
-                DispatchQueue.main.async {
+                Task { @MainActor in
                     guard !self.closed else { active.clear(); self.reset(); return }
-                    do { try self.rememberConnectedTV(TVPairing(address:host, passphrase:pass), once:once) }
-                    catch { self.problem = error.localizedDescription }
+                    do {
+                        try await self.rememberConnectedTV(TVPairing(address:host, passphrase:pass), once:once,
+                                                           replacing:expected)
+                    } catch PairingAccess.changed {
+                        // Keep the address of the TV just paired until Back.
+                        self.remembered = nil
+                        self.problem = "Another installer changed the saved TV. This connection is for one use only."
+                    } catch {
+                        self.problem = "Mac unlock couldn’t save this code. You can still install GFN."
+                    }
+                    guard !self.closed else { active.clear(); self.reset(); return }
                     self.details = info
                     self.hasOriginal = old
                     self.updateStatus()
@@ -346,6 +409,7 @@ enum Step { case pair, review, done }
             } catch {
                 DispatchQueue.main.async {
                     self.reset()
+                    self.refreshPairing()
                     if !self.closed && self.remember, let pair = self.remembered,
                        pair.address == self.ip && pair.passphrase == pass {
                         self.fill(pair)
@@ -361,7 +425,7 @@ enum Step { case pair, review, done }
         guard !renewOnly || (shouldEnroll && !removeOld), let active = takeSession() else { return }
         let deadline = expiresAt
         let artwork = self.artwork
-        let enroll = shouldEnroll, erase = removeOld && hasOriginal, scheduler = schedule
+        let enroll = shouldEnroll, erase = removeOld && hasOriginal, scheduler = schedule, expected = weekly
         status = renewOnly ? "Checking the session…" : "Sending GFN to your TV…"
         DispatchQueue.global(qos: .userInitiated).async {
             do {
@@ -369,7 +433,7 @@ enum Step { case pair, review, done }
                 var notice = ""
                 if enroll {
                     DispatchQueue.main.async { self.status = "Requesting renewal from LG…" }
-                    do { try scheduler.enable(token:active.renewalToken()) }
+                    do { try scheduler.enable(token:active.renewalToken(), replacing:expected) }
                     catch { notice = "Mac renewal setup failed. " + error.localizedDescription }
                 }
                 let launched = !renewOnly && active.launch()
@@ -416,7 +480,7 @@ enum Step { case pair, review, done }
     private func saveRenewalSession() {
         guard !busy, let active = takeSession() else { return }
         let keepPairing = stage == .review
-        let scheduler = schedule, deadline = expiresAt
+        let scheduler = schedule, deadline = expiresAt, expected = weekly
         status = "Requesting renewal from LG…"
         DispatchQueue.global(qos:.userInitiated).async {
             let notice: String
@@ -424,14 +488,12 @@ enum Step { case pair, review, done }
                 guard ContinuousClock.now < deadline else {
                     throw SetupFailure("The connection expired. Reconnect to enable renewal.")
                 }
-                let token = try active.renewalToken()
-                if !keepPairing { active.clear() }
-                try scheduler.enable(token:token)
+                try scheduler.enable(token:active.renewalToken(), replacing:expected)
                 notice = ""
             } catch {
-                if !keepPairing { active.clear() }
                 notice = "Mac renewal setup failed. " + error.localizedDescription
             }
+            if !keepPairing { active.clear() }
             DispatchQueue.main.async {
                 self.updateStatus()
                 self.problem = notice
@@ -461,55 +523,21 @@ struct ActionStyle: ButtonStyle {
             .opacity(configuration.isPressed ? 0.8 : 1)
     }
 }
-extension WeeklyRenewal {
-    var title: String {
-        switch self {
-        case .off: return "Weekly Mac renewal is off"
-        case .inactive: return "Weekly Mac renewal is inactive"
-        case .on: return "Weekly Mac renewal is on"
-        }
-    }
-
-    var needsAttention: Bool {
-        switch self {
-        case .off: return false
-        case .inactive: return true
-        case .on(let result): return result?.ok != true || result?.lastSuccess == nil
-        }
-    }
-
-    var detail: String? {
-        switch self {
-        case .off: return nil
-        case .inactive: return "This Mac is set up but can’t renew automatically."
-        case .on(let result):
-            guard let result, let time = result.lastSuccess else {
-                return "No successful renewal recorded. Check Developer Mode on the TV."
-            }
-            let date = Date(timeIntervalSince1970:time).formatted(date:.abbreviated, time:.shortened)
-            return (result.ok ? "Last renewed " : "Last attempt failed. Last success ") + date
-        }
-    }
-}
 struct SetupWindow: View {
     @ObservedObject var model: Wizard
     @FocusState private var editingPassphrase: Bool
-    @State private var confirmRemoval = false
-    @State private var confirmReplacement = false
-    @State private var confirmForgetting = false
-    @State private var forgetAddress = false
-    private func requestForget(address: Bool) {
-        if model.hasPairing {
-            forgetAddress = address
-            confirmForgetting = true
-        } else if address { model.forgetTV() }
-        else { model.setRemember(false) }
+    private enum PairingAction: Identifiable {
+        case replace(PairingRevision), forget(PairingRevision)
+        var id: String {
+            switch self { case .replace: return "replace"; case .forget: return "forget" }
+        }
     }
+    @State private var pairingAction: PairingAction?
     private var enrollmentLabel: String {
         model.weekly.hasSetup ? "Restore weekly Mac renewal" : "Enable weekly Mac renewal"
     }
     private var enrollmentInfo: some View {
-        Text("Optional backup. This Mac saves the LG session in Keychain and requests an extension now, then every seven days while online.")
+        Text("Shared by all Developer Mode apps on one TV. This Mac saves the LG session in Keychain and renews now, then weekly while online.")
             .foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
     }
     let guide = URL(string:"https://webostv.developer.lge.com/develop/getting-started/developer-mode-app")!
@@ -560,48 +588,9 @@ struct SetupWindow: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
     private var renewalStatus: some View {
-        let weekly = model.weekly
-        return HStack(spacing:13) {
-            Image(systemName:weekly.needsAttention ? "exclamationmark.triangle.fill" :
-                  (weekly.isOn ? "checkmark.circle.fill" : "clock"))
-                .foregroundStyle(weekly.needsAttention ? Color.orange : (weekly.isOn ? .green : .secondary))
-                .font(.system(size:17)).frame(width:24).accessibilityHidden(true)
-            VStack(alignment:.leading,spacing:4) {
-                Text(weekly.title).fontWeight(.semibold)
-                if let detail = weekly.detail {
-                    Text(detail).foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
-                }
-                if weekly.isOn && model.stage == .review {
-                    Text("Installing GFN keeps your current schedule.").foregroundStyle(.secondary)
-                }
-            }
-            Spacer(minLength:6)
-            if weekly.isOn {
-                Menu("Manage") {
-                    Button("Renew now") { model.manage(disable:false) }
-                    if model.stage == .review {
-                        Button("Use connected TV…") { confirmReplacement = true }
-                    }
-                    Divider()
-                    Button("Turn off…",role:.destructive) { confirmRemoval = true }
-                }.fixedSize().accessibilityLabel("Manage weekly Mac renewal")
-            } else if weekly.hasSetup {
-                Button("Remove setup…") { confirmRemoval = true }
-            }
-        }
-        .disabled(model.busy)
-        .alert(weekly.isOn ? "Turn off weekly Mac renewal?" : "Remove the Mac renewal setup?",isPresented:$confirmRemoval) {
-            Button("Cancel",role:.cancel) {}
-            Button(weekly.isOn ? "Turn off" : "Remove",role:.destructive) { model.manage(disable:true) }
-        } message: {
-            Text("This removes the schedule, helper and saved LG session from this Mac. Your TV pairing and Renew on launch setting stay unchanged.")
-        }
-        .alert("Use the connected TV for weekly renewal?",isPresented:$confirmReplacement) {
-            Button("Cancel",role:.cancel) {}
-            Button("Use this TV") { model.replaceWeeklySession() }
-        } message: {
-            Text("This Mac can renew one TV. It will request an extension now and replace the saved LG session in Keychain with the connected TV’s session.")
-        }
+        RenewalPanel(weekly:model.weekly, canReplace:model.stage == .review) { action, expected in
+            model.manage(action, expected:expected)
+        }.disabled(model.busy)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -620,7 +609,7 @@ struct SetupWindow: View {
                     HStack(alignment:.top,spacing:14) {
                         VStack(alignment:.leading,spacing:6) {
                             Text("TV IP address").fontWeight(.medium)
-                            TextField("192.168.1.34",text:Binding(get:{model.address},set:model.changeAddress)).accessibilityLabel("TV IP address")
+                            TextField("192.168.1.34",text:Binding(get:{model.address},set:{model.changeAddress($0)})).accessibilityLabel("TV IP address")
                         }
                         VStack(alignment:.leading,spacing:6) {
                             Text("TV passphrase").fontWeight(.medium)
@@ -667,9 +656,7 @@ struct SetupWindow: View {
                     }.textFieldStyle(.roundedBorder).controlSize(.large).disabled(model.busy)
                     HStack(spacing:10) {
                         if model.macAvailable {
-                            Toggle("Remember passphrase with Mac unlock",isOn:Binding(get:{model.remember},set:{ value in
-                                if value { model.setRemember(true) } else { requestForget(address:false) }
-                            }))
+                            Toggle("Remember passphrase with Mac unlock",isOn:Binding(get:{model.remember},set:{model.setRemember($0)}))
                         } else {
                             Label("Manual entry",systemImage:"keyboard").foregroundStyle(.secondary)
                         }
@@ -678,18 +665,25 @@ struct SetupWindow: View {
                             Button("Use saved TV") { model.useSavedTV() }
                         }
                         if !model.lastAddress.isEmpty || model.hasPairing {
-                            Button(model.hasPairing ? "Forget TV…" : "Forget TV") { requestForget(address:true) }
+                            Button(model.hasPairing ? "Forget TV…" : "Forget TV") {
+                                if let revision = model.pairingRevision { pairingAction = .forget(revision) }
+                                else { model.forgetTV() }
+                            }
                         }
                     }.disabled(model.busy)
-                    .alert(forgetAddress ? "Forget this TV?" : "Remove the saved passphrase?",isPresented:$confirmForgetting) {
-                        Button("Cancel",role:.cancel) {}
-                        Button(forgetAddress ? "Forget TV" : "Remove passphrase",role:.destructive) {
-                            if forgetAddress { model.forgetTV() } else { model.setRemember(false) }
+                    .alert(item:$pairingAction) { action in
+                        switch action {
+                        case .forget(let revision):
+                            return Alert(title:Text("Forget the TV and shared passphrase?"),
+                                         message:Text("GFN will forget its TV address. All installers using this pairing will lose the saved code. Weekly renewal stays unchanged."),
+                                         primaryButton:.destructive(Text("Forget TV")) { model.forgetTV(revision) },
+                                         secondaryButton:.cancel())
+                        case .replace(let revision):
+                            return Alert(title:Text("Replace the shared TV pairing?"),
+                                         message:Text("After the TV accepts this code, all installers using this pairing will use the new one. To keep the current pairing, cancel and choose Connect once."),
+                                         primaryButton:.destructive(Text("Replace and connect")) { model.connect(replacing:revision) },
+                                         secondaryButton:.cancel())
                         }
-                    } message: {
-                        Text((forgetAddress ? "This removes the TV address and the Mac unlock passphrase." :
-                                "This removes the Mac unlock passphrase and keeps the TV address.") +
-                             " Weekly renewal stays unchanged.")
                     }
                     Text(model.pairingHelp)
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
@@ -766,8 +760,8 @@ struct SetupWindow: View {
                             if model.usingSavedPassphrase {
                                 Button("Lock") { model.lockMacPairing() }
                                     .help("Lock the TV passphrase on this Mac")
-                            } else if model.manualOverride {
-                                Button("Connect and save") { model.connect(updateSaved:true) }.disabled(!model.canConnect)
+                            } else if model.manualOverride, let revision = model.pairingRevision {
+                                Button("Replace and connect…") { pairingAction = .replace(revision) }.disabled(!model.canConnect)
                             }
                             Button(model.connectLabel) { model.connect() }
                                 .keyboardShortcut(.defaultAction).buttonStyle(ActionStyle())
@@ -793,7 +787,7 @@ struct SetupWindow: View {
             model.passphraseVisible = false
         }
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in
-            if !model.busy { model.updateStatus() }
+            if !model.busy { model.updateStatus(); model.refreshPairing() }
         }
         .task(id:model.passphraseVisible) {
             guard model.passphraseVisible else { return }

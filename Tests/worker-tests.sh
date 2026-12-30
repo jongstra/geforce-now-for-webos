@@ -8,7 +8,7 @@ source_file=${1:-"$here/../Sources/Worker.swift"}
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/GFN-unit.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 trap 'exit 1' HUP INT TERM
-worker="$scratch/GFNRefresh"
+worker="$scratch/webOS Renewal"
 status="$scratch/status.json"
 swiftc -parse-as-library -swift-version 5 -D TEST "$source_file" -o "$worker"
 

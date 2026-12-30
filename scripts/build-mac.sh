@@ -59,11 +59,17 @@ swiftc -module-cache-path "$dir/modules" scripts/Icon.swift -o "$stage/icon"
 "$stage/icon" "$stage/C9.iconset" "$root/tv/icons/eclipse/1024.png"
 iconutil -c icns "$stage/C9.iconset" -o "$res/C9.icns"
 compiler=(swiftc -module-cache-path "$dir/modules" -parse-as-library -swift-version 5 -O)
-"${compiler[@]}" Sources/Worker.swift -o "$app/Contents/Helpers/GFNRefresh"
+# Compatible installers ship the same universal helper. A shared installation
+# can be managed without swapping the binary that owns the Keychain entry.
+for arch in arm64 x86_64; do
+    mkdir -p "$stage/$arch"
+    "${compiler[@]}" -target "$arch-apple-macosx15.0" Sources/Worker.swift -o "$stage/$arch/WebOSRenewal"
+done
+lipo -create "$stage/arm64/WebOSRenewal" "$stage/x86_64/WebOSRenewal" -output "$app/Contents/Helpers/webOS Renewal"
 "${compiler[@]}" Sources/{Setup,Renewal,Pairing,MacUnlock,Window}.swift "$dir/BuildInfo.swift" -o "$app/Contents/MacOS/C9Setup"
 # Use a stable signing identity when provided. Local builds default to ad hoc signing.
 identity="${GFN_SIGNING_IDENTITY:--}"
-codesign --force --sign "$identity" --timestamp=none "$app/Contents/Helpers/GFNRefresh"
+codesign --force --sign "$identity" --timestamp=none "$app/Contents/Helpers/webOS Renewal"
 codesign --force --sign "$identity" --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
 dest="$dir/GFN Installer.app"
